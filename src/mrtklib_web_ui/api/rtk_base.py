@@ -24,7 +24,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from mrtklib_web_ui.paths import WORKSPACE_ROOT
+from mrtklib_web_ui.paths import WORKSPACE_ROOT, is_within, resolve_path
 
 router = APIRouter()
 
@@ -119,6 +119,22 @@ class AdoptRequest(BaseModel):
     friendly: str | None = None
 
 
+class ComputeRequest(BaseModel):
+    """Trigger a PPP computation on a logged observation file (already staged
+    under /workspace). nav_path is the precise ephemeris (optional)."""
+
+    obs_path: str
+    nav_path: str | None = None
+
+
+def _check_workspace_file(value: str) -> str:
+    """Validate an input path is an existing file inside /workspace."""
+    p = resolve_path(value)
+    if not is_within(p, WORKSPACE_ROOT) or not p.is_file():
+        raise HTTPException(status_code=400, detail=f"Not a file under /workspace: {value}")
+    return str(p)
+
+
 @router.get("/stations")
 async def list_stations() -> list[dict[str, Any]]:
     """Operator view: all known stations (new/active) with their coord status."""
@@ -154,6 +170,26 @@ async def adopt_station(mac: str, body: AdoptRequest) -> dict[str, Any]:
         reg[mac] = st
         _write_registry(reg)
         return {"mac": mac, **st}
+
+
+@router.post("/{mac}/compute")
+async def compute(mac: str, body: ComputeRequest) -> dict[str, str]:
+    """Kick a PPP-static computation on a logged obs file (background task).
+    Sets coord status to 'processing' immediately; poll coord for the result."""
+    mac = _check_mac(mac)
+    obs_path = _check_workspace_file(body.obs_path)
+    nav_path = _check_workspace_file(body.nav_path) if body.nav_path else ""
+
+    # Lazy import avoids a circular import (rtk_base_ppp imports this module).
+    from mrtklib_web_ui.services import rtk_base_ppp
+
+    async def _run() -> None:
+        await rtk_base_ppp.run_ppp_job(
+            mac, obs_path, lambda p: rtk_base_ppp.default_ppp_runner(p, nav_path)
+        )
+
+    asyncio.create_task(_run())
+    return {"status": "processing"}
 
 
 @router.delete("/{mac}")
