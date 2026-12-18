@@ -1,0 +1,73 @@
+"""Tests for the RTK base-station registry + coordinate API (backbone)."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mrtklib_web_ui.main import app
+from mrtklib_web_ui.api import rtk_base
+
+MAC = "aabbccddeeff"
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    # Redirect the /workspace-backed storage to a tmp dir for the test.
+    monkeypatch.setattr(rtk_base, "RTK_BASE_DIR", tmp_path / "rtk_base")
+    monkeypatch.setattr(rtk_base, "STATIONS_FILE", tmp_path / "rtk_base" / "stations.json")
+    return TestClient(app)
+
+
+def test_first_coord_poll_registers_new(client):
+    r = client.get(f"/api/rtk-base/{MAC}/coord")
+    assert r.status_code == 200
+    assert r.json() == {"status": "none"}
+
+    stations = client.get("/api/rtk-base/stations").json()
+    assert len(stations) == 1
+    st = stations[0]
+    assert st["mac"] == MAC
+    assert st["state"] == "new"
+    assert st["mountpoint"] == f"s3ntrip-{MAC}"
+    assert st["coord_status"] == "none"
+    assert st["first_seen"] and st["adopted_at"] is None
+
+
+def test_mac_canonicalized_and_validated(client):
+    # Colon form is accepted and canonicalized to bare lowercase hex.
+    assert client.get("/api/rtk-base/AA:BB:CC:DD:EE:FF/coord").status_code == 200
+    assert client.get("/api/rtk-base/stations").json()[0]["mac"] == "aabbccddeeff"
+    # Malformed MACs are rejected (also blocks path traversal).
+    assert client.get("/api/rtk-base/nothexnothex/coord").status_code == 400
+    assert client.get("/api/rtk-base/aabb/coord").status_code == 400
+
+
+def test_adopt(client):
+    client.get(f"/api/rtk-base/{MAC}/coord")  # register as new
+    r = client.post(f"/api/rtk-base/{MAC}/adopt", json={"friendly": "eniwa-f9p"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["state"] == "active"
+    assert body["friendly"] == "eniwa-f9p"
+    assert body["adopted_at"]
+    # Adopting an unseen station is a 404.
+    assert client.post("/api/rtk-base/010203040506/adopt", json={}).status_code == 404
+
+
+def test_set_and_read_coord(client):
+    client.get(f"/api/rtk-base/{MAC}/coord")
+    rtk_base.set_coord(MAC, {
+        "status": "ready", "frame": "JGD2011",
+        "ecef": {"x": 1.0, "y": 2.0, "z": 3.0},
+    })
+    r = client.get(f"/api/rtk-base/{MAC}/coord").json()
+    assert r["status"] == "ready"
+    assert r["ecef"]["x"] == 1.0
+    # coord_status is reflected in the operator list.
+    assert client.get("/api/rtk-base/stations").json()[0]["coord_status"] == "ready"
+
+
+def test_delete(client):
+    client.get(f"/api/rtk-base/{MAC}/coord")
+    assert client.delete(f"/api/rtk-base/{MAC}").status_code == 200
+    assert client.get("/api/rtk-base/stations").json() == []
+    assert client.delete(f"/api/rtk-base/{MAC}").status_code == 404

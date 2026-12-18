@@ -1,0 +1,168 @@
+"""RTK base-station registry + coordinate API (backbone).
+
+Base stations are identified by their Ethernet MAC (see ~/Downloads/idea-note.md).
+A station appears as "new" on first contact (its first coord poll — the MAC hook),
+the operator adopts it, and the (future) PPP job writes the determined 元期(JGD)
+coordinate to coord.json which the device polls to load into F9P Fixed mode.
+
+Storage (writable root is /workspace only):
+  /workspace/rtk_base/stations.json   # registry: mac -> {state, friendly, ...}
+  /workspace/rtk_base/<mac>/coord.json # determined coordinate + status
+
+Auth: these routes are NOT public — when MRTK_AUTH_TOKEN is set the device must
+send `Authorization: Bearer <token>` (flat single-token model; per-device keys
+are a future provisioning layer, not built here).
+"""
+
+import asyncio
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from mrtklib_web_ui.paths import WORKSPACE_ROOT
+
+router = APIRouter()
+
+RTK_BASE_DIR = WORKSPACE_ROOT / "rtk_base"
+STATIONS_FILE = RTK_BASE_DIR / "stations.json"
+
+_MAC_RE = re.compile(r"^[0-9a-f]{12}$")
+_registry_lock = asyncio.Lock()
+
+
+def _check_mac(mac: str) -> str:
+    """Canonicalize + validate a MAC to 12 lowercase hex. Rejects anything else,
+    which also blocks path traversal (the MAC is used as a directory name)."""
+    canon = mac.lower().replace(":", "").replace("-", "")
+    if not _MAC_RE.match(canon):
+        raise HTTPException(status_code=400, detail="MAC must be 12 hex digits")
+    return canon
+
+
+def _now() -> str:
+    return datetime.now(tz=timezone.utc).isoformat()
+
+
+def _station_dir(mac: str) -> Path:
+    d = RTK_BASE_DIR / mac
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _read_registry() -> dict[str, Any]:
+    if not STATIONS_FILE.exists():
+        return {}
+    try:
+        return json.loads(STATIONS_FILE.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _write_registry(reg: dict[str, Any]) -> None:
+    RTK_BASE_DIR.mkdir(parents=True, exist_ok=True)
+    STATIONS_FILE.write_text(json.dumps(reg, indent=2, ensure_ascii=False))
+
+
+async def _touch_station(mac: str) -> dict[str, Any]:
+    """Register the station as 'new' on first contact; refresh last_seen after."""
+    async with _registry_lock:
+        reg = _read_registry()
+        st = reg.get(mac)
+        if st is None:
+            st = {
+                "state": "new",  # new -> (operator adopt) -> active
+                "friendly": None,
+                "mountpoint": f"s3ntrip-{mac}",
+                "first_seen": _now(),
+                "last_seen": _now(),
+                "adopted_at": None,
+            }
+        else:
+            st["last_seen"] = _now()
+        reg[mac] = st
+        _write_registry(reg)
+        return st
+
+
+# ---- coord.json: written by the (future) PPP job, read by the device ----
+
+def _coord_path(mac: str) -> Path:
+    return _station_dir(mac) / "coord.json"
+
+
+def read_coord(mac: str) -> dict[str, Any]:
+    p = _coord_path(mac)
+    if not p.exists():
+        return {"status": "none"}
+    try:
+        return json.loads(p.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {"status": "none"}
+
+
+def set_coord(mac: str, coord: dict[str, Any]) -> None:
+    """Publish a determined coordinate (called by the PPP job, future slice).
+
+    `coord` should carry: status, epoch, frame, ecef{x,y,z}, llh{lat,lon,h},
+    accuracy, computed_at.
+    """
+    mac = _check_mac(mac)
+    _coord_path(mac).write_text(json.dumps(coord, indent=2, ensure_ascii=False))
+
+
+class AdoptRequest(BaseModel):
+    friendly: str | None = None
+
+
+@router.get("/stations")
+async def list_stations() -> list[dict[str, Any]]:
+    """Operator view: all known stations (new/active) with their coord status."""
+    reg = _read_registry()
+    out: list[dict[str, Any]] = []
+    for mac, st in sorted(reg.items()):
+        out.append({"mac": mac, **st, "coord_status": read_coord(mac).get("status", "none")})
+    return out
+
+
+@router.get("/{mac}/coord")
+async def get_coord(mac: str) -> dict[str, Any]:
+    """Device polls its determined coordinate. The first poll registers the
+    station as 'new' (the MAC hook)."""
+    mac = _check_mac(mac)
+    await _touch_station(mac)
+    return read_coord(mac)
+
+
+@router.post("/{mac}/adopt")
+async def adopt_station(mac: str, body: AdoptRequest) -> dict[str, Any]:
+    """Operator adopts a seen station: mark active and set a friendly name."""
+    mac = _check_mac(mac)
+    async with _registry_lock:
+        reg = _read_registry()
+        st = reg.get(mac)
+        if st is None:
+            raise HTTPException(status_code=404, detail="Station not seen yet")
+        st["state"] = "active"
+        if body.friendly:
+            st["friendly"] = body.friendly
+        st["adopted_at"] = _now()
+        reg[mac] = st
+        _write_registry(reg)
+        return {"mac": mac, **st}
+
+
+@router.delete("/{mac}")
+async def delete_station(mac: str) -> dict[str, str]:
+    """Remove a station from the registry (coord.json left on disk)."""
+    mac = _check_mac(mac)
+    async with _registry_lock:
+        reg = _read_registry()
+        if reg.pop(mac, None) is None:
+            raise HTTPException(status_code=404, detail="Station not found")
+        _write_registry(reg)
+    return {"status": "deleted"}
