@@ -348,6 +348,15 @@ wheels = [
 ]
 
 [[package]]
+name = "jgdtrans"
+version = "0.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/0b/ba86f6dc0aeed1a132a22ace9127e6b661b7cc7799514c999a5cbf255257/jgdtrans-0.3.0.tar.gz", hash = "sha256:fb1df5b2e6724314c318ffa5116d18d9eee34fac9b7a0c43c32138cdaad53f0d", size = 24013, upload-time = "2025-06-20T12:23:21.09Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/70/f0/0731e257b1255c2cd8a05b9a26488c5be6f227044b2b52e1124cdae29f0d/jgdtrans-0.3.0-py3-none-any.whl", hash = "sha256:47149a6635553b84284cc7916d88156d9380c84dbf34b2ed9b5125a3fd8d9edc", size = 26886, upload-time = "2025-06-20T12:23:19.739Z" },
+]
+
+[[package]]
 name = "jinja2"
 version = "3.1.6"
 source = { registry = "https://pypi.org/simple" }
@@ -586,6 +595,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "jgdtrans" },
     { name = "pydantic" },
     { name = "python-multipart" },
     { name = "uvicorn", extra = ["standard"] },
@@ -608,6 +618,7 @@ docs = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.0" },
+    { name = "jgdtrans", specifier = ">=0.3.0" },
     { name = "pydantic", specifier = ">=2.10.0" },
     { name = "python-multipart", specifier = ">=0.0.18" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.34.0" },

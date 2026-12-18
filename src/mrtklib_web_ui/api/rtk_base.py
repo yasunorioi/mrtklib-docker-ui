@@ -181,11 +181,15 @@ async def compute(mac: str, body: ComputeRequest) -> dict[str, str]:
     nav_path = _check_workspace_file(body.nav_path) if body.nav_path else ""
 
     # Lazy import avoids a circular import (rtk_base_ppp imports this module).
-    from mrtklib_web_ui.services import rtk_base_ppp
+    from mrtklib_web_ui.services import rtk_base_ppp, semidyna
+
+    par = semidyna.resolve_par_path()  # 運用者設置の SemiDyna par（無ければ ITRF のまま）
 
     async def _run() -> None:
         await rtk_base_ppp.run_ppp_job(
-            mac, obs_path, lambda p: rtk_base_ppp.default_ppp_runner(p, nav_path)
+            mac, obs_path,
+            lambda p: rtk_base_ppp.default_ppp_runner(p, nav_path),
+            semidyna_par=par,
         )
 
     asyncio.create_task(_run())

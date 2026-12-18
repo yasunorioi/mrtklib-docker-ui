@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from mrtklib_web_ui.api import rtk_base
+from mrtklib_web_ui.services import semidyna
 
 # A PPP runner takes an obs file path and returns (returncode, pos_text).
 PppRunner = Callable[[str], Awaitable[tuple[int, str]]]
@@ -95,12 +96,15 @@ async def run_ppp_job(
     mac: str,
     obs_path: str,
     runner: PppRunner,
-    frame: str = "ITRF (current epoch)",
+    semidyna_par: Optional[str] = None,
+    frame_itrf: str = "ITRF (current epoch)",
 ) -> dict[str, Any]:
     """Orchestrate one PPP computation and publish via set_coord.
 
     status: processing -> ready | failed. `runner` does the real mrtk run and is
-    injected so this state machine is testable without the mrtk binary.
+    injected so this state machine is testable without the mrtk binary. If
+    `semidyna_par` is given, the ITRF(今期) solution is converted to 測地成果(元期);
+    otherwise it is left in ITRF. ECEF is always derived for F9P Fixed.
     """
     rtk_base.set_coord(mac, {"status": "processing", "computed_at": _now()})
     try:
@@ -121,7 +125,30 @@ async def run_ppp_job(
         rtk_base.set_coord(mac, coord)
         return coord
 
-    coord = {"status": "ready", "frame": frame, "computed_at": _now(), **sol}
+    # Final llh from the .pos (handle either output format).
+    if "llh" in sol:
+        lat, lon, hgt = sol["llh"]["lat"], sol["llh"]["lon"], sol["llh"]["h"]
+    else:
+        lat, lon, hgt = semidyna.ecef_to_llh(
+            sol["ecef"]["x"], sol["ecef"]["y"], sol["ecef"]["z"]
+        )
+
+    frame = frame_itrf
+    if semidyna_par:  # 今期(ITRF) → 元期(測地成果)。par 未設置ならスキップ=ITRFのまま。
+        lat, lon, hgt = semidyna.to_genki(lat, lon, hgt, semidyna_par)
+        frame = "測地成果2011/2024 (水平; 元期)"
+
+    x, y, z = semidyna.llh_to_ecef(lat, lon, hgt)
+    coord: dict[str, Any] = {
+        "status": "ready", "frame": frame, "computed_at": _now(),
+        "llh": {"lat": lat, "lon": lon, "h": hgt},
+        "ecef": {"x": x, "y": y, "z": z},
+        "q": sol["q"], "ns": sol["ns"], "epoch": sol["epoch"], "n_epochs": sol["n_epochs"],
+    }
+    if "accuracy_h" in sol:
+        coord["accuracy_h"] = sol["accuracy_h"]
+    if "sd" in sol:
+        coord["sd"] = sol["sd"]
     rtk_base.set_coord(mac, coord)
     return coord
 

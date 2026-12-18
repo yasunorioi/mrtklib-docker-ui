@@ -14,6 +14,9 @@ dependencies = [
     "python-multipart>=0.0.18",
     "pydantic>=2.10.0",
     "httpx>=0.27.0",
+    # ITRF(今期)→測地成果(元期) セミ・ダイナミック補正。GSI の SemiDynaEXE .par を
+    # 読んで forward/backward（検証付き）。純Python・依存小。par は非同梱（下記 semidyna.py 参照）。
+    "jgdtrans>=0.3.0",
 ]
 
 [dependency-groups]

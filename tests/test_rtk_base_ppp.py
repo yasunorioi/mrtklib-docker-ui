@@ -9,7 +9,7 @@ import asyncio
 import pytest
 
 from mrtklib_web_ui.api import rtk_base
-from mrtklib_web_ui.services import rtk_base_ppp
+from mrtklib_web_ui.services import rtk_base_ppp, semidyna
 
 MAC = "aabbccddeeff"
 
@@ -96,3 +96,39 @@ def test_run_ppp_job_unsolved(recorder):
 
     coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner))
     assert coord["status"] == "failed" and "no solved epoch" in coord["error"]
+
+
+def test_llh_ecef_roundtrip():
+    lat, lon, h = 43.06, 141.35, 123.4
+    x, y, z = semidyna.llh_to_ecef(lat, lon, h)
+    assert 6.3e6 < (x * x + y * y + z * z) ** 0.5 < 6.4e6  # near Earth surface
+    la, lo, hh = semidyna.ecef_to_llh(x, y, z)
+    assert la == pytest.approx(lat, abs=1e-9)
+    assert lo == pytest.approx(lon, abs=1e-9)
+    assert hh == pytest.approx(h, abs=1e-4)
+
+
+def test_run_ppp_job_itrf_derives_ecef(recorder):
+    async def runner(_obs):
+        return 0, POS_LLH
+
+    coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner))
+    assert coord["frame"].startswith("ITRF")
+    x, y, z = semidyna.llh_to_ecef(coord["llh"]["lat"], coord["llh"]["lon"], coord["llh"]["h"])
+    assert coord["ecef"]["x"] == pytest.approx(x)
+    assert coord["ecef"]["z"] == pytest.approx(z)
+
+
+def test_run_ppp_job_applies_semidyna(recorder, monkeypatch):
+    # Fake 今期→元期: shift latitude by +1 arcsec; verify frame + value + ecef.
+    monkeypatch.setattr(semidyna, "to_genki", lambda lat, lon, h, par: (lat + 1 / 3600, lon, h))
+
+    async def runner(_obs):
+        return 0, POS_LLH
+
+    coord = asyncio.run(
+        rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner, semidyna_par="/x/SemiDyna.par")
+    )
+    assert "元期" in coord["frame"]
+    assert coord["llh"]["lat"] == pytest.approx(43.0000010 + 1 / 3600)
+    assert "ecef" in coord
