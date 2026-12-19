@@ -19,7 +19,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -66,6 +66,14 @@ def _read_registry() -> dict[str, Any]:
 def _write_registry(reg: dict[str, Any]) -> None:
     RTK_BASE_DIR.mkdir(parents=True, exist_ok=True)
     STATIONS_FILE.write_text(json.dumps(reg, indent=2, ensure_ascii=False))
+
+
+def get_station(mac: str) -> Optional[dict[str, Any]]:
+    """The registry entry for a MAC (already-canonical), or None if unseen.
+
+    Used by the caster logger to resolve the station's mountpoint without
+    re-deriving it (so an operator who renamed the mountpoint is honoured)."""
+    return _read_registry().get(mac)
 
 
 async def _touch_station(mac: str) -> dict[str, Any]:
@@ -125,6 +133,14 @@ class ComputeRequest(BaseModel):
 
     obs_path: str
     nav_path: str | None = None
+
+
+class LogRequest(BaseModel):
+    """Subscribe to this station's caster mountpoint and log for a window, then
+    auto-convert + PPP. duration_hours defaults to 1h; the design wants at least
+    1–3h, ideally 24h (idea-note)."""
+
+    duration_hours: float = 1.0
 
 
 def _check_workspace_file(value: str) -> str:
@@ -194,6 +210,37 @@ async def compute(mac: str, body: ComputeRequest) -> dict[str, str]:
 
     asyncio.create_task(_run())
     return {"status": "processing"}
+
+
+@router.post("/{mac}/log")
+async def log_and_compute(mac: str, body: LogRequest) -> dict[str, str]:
+    """Kick the caster-subscription logger (background): subscribe to the
+    station's mountpoint for duration_hours, then auto-convert + PPP. Sets coord
+    status to 'logging' immediately; poll coord for progress and the result."""
+    mac = _check_mac(mac)
+    if body.duration_hours <= 0:
+        raise HTTPException(status_code=400, detail="duration_hours must be > 0")
+
+    # Lazy import avoids a circular import (the services import this module).
+    from mrtklib_web_ui.services import rtk_base_logger, rtk_base_ppp, semidyna
+
+    if rtk_base_logger.caster_source_url(rtk_base_logger.station_mountpoint(mac)) is None:
+        raise HTTPException(status_code=400, detail="No caster configured (set MRTK_RTK_CASTER)")
+
+    par = semidyna.resolve_par_path()  # 運用者設置の SemiDyna par（無ければ ITRF のまま）
+    duration_s = body.duration_hours * 3600.0
+
+    async def _run() -> None:
+        await rtk_base_logger.run_logging_job(
+            mac, duration_s,
+            rtk_base_logger.default_relay_runner,
+            rtk_base_logger.default_convert_runner,
+            rtk_base_ppp.default_ppp_runner,
+            semidyna_par=par,
+        )
+
+    asyncio.create_task(_run())
+    return {"status": "logging"}
 
 
 @router.delete("/{mac}")

@@ -71,3 +71,26 @@ def test_delete(client):
     assert client.delete(f"/api/rtk-base/{MAC}").status_code == 200
     assert client.get("/api/rtk-base/stations").json() == []
     assert client.delete(f"/api/rtk-base/{MAC}").status_code == 404
+
+
+def test_log_requires_caster(client, monkeypatch):
+    monkeypatch.delenv("MRTK_RTK_CASTER", raising=False)
+    r = client.post(f"/api/rtk-base/{MAC}/log", json={"duration_hours": 1})
+    assert r.status_code == 400 and "caster" in r.json()["detail"].lower()
+
+
+def test_log_rejects_bad_duration(client):
+    r = client.post(f"/api/rtk-base/{MAC}/log", json={"duration_hours": 0})
+    assert r.status_code == 400
+
+
+def test_log_kicks_background_job(client, monkeypatch):
+    monkeypatch.setenv("MRTK_RTK_CASTER", "caster:2101")
+    from mrtklib_web_ui.services import rtk_base_logger
+
+    async def _noop(*a, **k):
+        return {"status": "ready"}
+
+    monkeypatch.setattr(rtk_base_logger, "run_logging_job", _noop)
+    r = client.post(f"/api/rtk-base/{MAC}/log", json={"duration_hours": 2})
+    assert r.status_code == 200 and r.json()["status"] == "logging"
