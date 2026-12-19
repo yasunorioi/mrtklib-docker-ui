@@ -275,19 +275,25 @@ def igs_product_url(product_type: str, year: int, doy: int, analysis_center: str
     """(filename, CDDIS url) for an IGS product. brdc = mixed broadcast nav;
     sp3/clk = final precise orbit/clock (OPSFIN, ~2-week latency); erp."""
     gps_week = _doy_to_gps_week(year, doy)
-    base_url = "https://cddis.nasa.gov/archive/gnss/products"
+    products = "https://cddis.nasa.gov/archive/gnss/products"
+    daily = "https://cddis.nasa.gov/archive/gnss/data/daily"
     ac = analysis_center.upper()[:3]
     if product_type == "brdc":
+        # Merged broadcast nav lives under data/daily/YYYY/DDD/YYp/, NOT products/.
         filename = f"BRDC00IGS_R_{year:04d}{doy:03d}0000_01D_MN.rnx.gz"
+        url = f"{daily}/{year:04d}/{doy:03d}/{year % 100:02d}p/{filename}"
     elif product_type == "sp3":
         filename = f"{ac}0OPSFIN_{year:04d}{doy:03d}0000_01D_15M_ORB.SP3.gz"
+        url = f"{products}/{gps_week}/{filename}"
     elif product_type == "clk":
         filename = f"{ac}0OPSFIN_{year:04d}{doy:03d}0000_01D_30S_CLK.CLK.gz"
+        url = f"{products}/{gps_week}/{filename}"
     elif product_type == "erp":
         filename = f"igs{year % 100:02d}P{gps_week}.erp.Z"
+        url = f"{products}/{gps_week}/{filename}"
     else:
         raise ValueError(f"Unknown product type: {product_type}")
-    return filename, f"{base_url}/{gps_week}/{filename}"
+    return filename, url
 
 
 async def fetch_igs_product(

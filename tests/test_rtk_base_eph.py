@@ -70,8 +70,11 @@ def test_ensure_products_skips_precise_when_not_wanted(tmp_path):
 
 def test_igs_product_url_templates():
     from mrtklib_web_ui.api.downloader import igs_product_url
+    # Broadcast nav lives under data/daily/YYYY/DDD/YYp/ (NOT products/<week>/).
     fn, url = igs_product_url("brdc", 2026, 353)
     assert fn == "BRDC00IGS_R_20263530000_01D_MN.rnx.gz"
-    assert url.endswith(fn) and "cddis.nasa.gov" in url
-    fn_sp3, _ = igs_product_url("sp3", 2026, 353)
+    assert url.endswith(f"gnss/data/daily/2026/353/26p/{fn}")
+    # Precise orbit/clock live under products/<gps_week>/.
+    fn_sp3, url_sp3 = igs_product_url("sp3", 2026, 353)
     assert fn_sp3 == "IGS0OPSFIN_20263530000_01D_15M_ORB.SP3.gz"
+    assert "/gnss/products/" in url_sp3
