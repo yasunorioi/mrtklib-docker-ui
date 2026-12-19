@@ -1,5 +1,7 @@
 """Tests for the RTK base-station registry + coordinate API (backbone)."""
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -94,3 +96,50 @@ def test_log_kicks_background_job(client, monkeypatch):
     monkeypatch.setattr(rtk_base_logger, "run_logging_job", _noop)
     r = client.post(f"/api/rtk-base/{MAC}/log", json={"duration_hours": 2})
     assert r.status_code == 200 and r.json()["status"] == "logging"
+
+
+# ── pending (precise ephemeris) + retry orchestration ────────────────────────
+
+def test_pending_stations_lists_only_waiting(client):
+    client.get(f"/api/rtk-base/{MAC}/coord")  # register
+    rtk_base.set_coord(MAC, {
+        "status": "pending", "obs_path": "/workspace/x.obs",
+        "obs_year": 2026, "obs_doy": 353,
+    })
+    # a ready station must not be listed as pending
+    client.get("/api/rtk-base/010203040506/coord")
+    rtk_base.set_coord("010203040506", {"status": "ready"})
+
+    pend = rtk_base.pending_stations()
+    assert [p["mac"] for p in pend] == [MAC]
+    assert pend[0]["obs_path"] == "/workspace/x.obs"
+    assert pend[0]["obs_year"] == 2026 and pend[0]["obs_doy"] == 353
+
+
+def test_retry_pending_reruns_existing_and_skips_missing(client, monkeypatch, tmp_path):
+    obs = tmp_path / "x.obs"
+    obs.write_text("obs")
+
+    client.get(f"/api/rtk-base/{MAC}/coord")
+    rtk_base.set_coord(MAC, {"status": "pending", "obs_path": str(obs)})
+    # a pending station whose logged obs was cleaned up is skipped, not re-run
+    client.get("/api/rtk-base/010203040506/coord")
+    rtk_base.set_coord("010203040506", {"status": "pending", "obs_path": str(tmp_path / "gone.obs")})
+
+    async def _noop(*a, **k):
+        return None
+
+    monkeypatch.setattr(rtk_base, "_kick_ppp", _noop)
+    monkeypatch.setattr(rtk_base, "resolve_path", lambda s: Path(s))
+    monkeypatch.setattr(rtk_base, "is_within", lambda p, root: True)
+
+    r = client.post("/api/rtk-base/retry-pending")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["retried"] == 1 and body["stations"] == [MAC]
+
+
+def test_retry_pending_none_waiting(client):
+    r = client.post("/api/rtk-base/retry-pending")
+    assert r.status_code == 200
+    assert r.json() == {"retried": 0, "stations": []}

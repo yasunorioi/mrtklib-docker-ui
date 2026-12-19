@@ -64,18 +64,19 @@ def recorder(monkeypatch):
 
 def test_run_ppp_job_success(recorder):
     async def runner(_obs):
-        return 0, POS_LLH
+        return 0, POS_LLH, "precise"
 
     coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner))
     assert [c[1]["status"] for c in recorder] == ["processing", "ready"]
     assert coord["status"] == "ready"
     assert coord["frame"].startswith("ITRF")
+    assert coord["ephemeris"] == "precise"
     assert coord["llh"]["lat"] == pytest.approx(43.0000010)
 
 
 def test_run_ppp_job_nonzero_exit(recorder):
     async def runner(_obs):
-        return 1, ""
+        return 1, "", "broadcast"
 
     coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner))
     assert coord["status"] == "failed" and "exited 1" in coord["error"]
@@ -90,9 +91,23 @@ def test_run_ppp_job_runner_raises(recorder):
     assert coord["status"] == "failed" and "boom" in coord["error"]
 
 
-def test_run_ppp_job_unsolved(recorder):
+def test_run_ppp_job_broadcast_unsolved_is_pending(recorder):
+    # Broadcast-only PPP gives Q=0 (precise clocks not published yet): the job is
+    # pending, not failed, and records the obs path so the retry can re-run it.
     async def runner(_obs):
-        return 0, POS_UNSOLVED
+        return 0, POS_UNSOLVED, "broadcast"
+
+    coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner))
+    assert [c[1]["status"] for c in recorder] == ["processing", "pending"]
+    assert coord["status"] == "pending"
+    assert coord["obs_path"] == "/workspace/x.obs"
+    assert "precise ephemeris" in coord["reason"]
+
+
+def test_run_ppp_job_precise_unsolved_is_failed(recorder):
+    # With precise ephemeris present and still no solution, it is a real failure.
+    async def runner(_obs):
+        return 0, POS_UNSOLVED, "precise"
 
     coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner))
     assert coord["status"] == "failed" and "no solved epoch" in coord["error"]
@@ -110,7 +125,7 @@ def test_llh_ecef_roundtrip():
 
 def test_run_ppp_job_itrf_derives_ecef(recorder):
     async def runner(_obs):
-        return 0, POS_LLH
+        return 0, POS_LLH, "precise"
 
     coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner))
     assert coord["frame"].startswith("ITRF")
@@ -124,7 +139,7 @@ def test_run_ppp_job_applies_semidyna(recorder, monkeypatch):
     monkeypatch.setattr(semidyna, "to_genki", lambda lat, lon, h, par: (lat + 1 / 3600, lon, h))
 
     async def runner(_obs):
-        return 0, POS_LLH
+        return 0, POS_LLH, "precise"
 
     coord = asyncio.run(
         rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner, semidyna_par="/x/SemiDyna.par")

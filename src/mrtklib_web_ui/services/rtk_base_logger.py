@@ -34,8 +34,9 @@ RelayRunner = Callable[[str, str, float], Awaitable[int]]
 # A convert runner turns the RTCM3 log into RINEX (obs_path [+ nav_path]).
 ConvertRunner = Callable[[str, str, str], Awaitable[int]]
 # A PPP runner here takes (obs_path, nav_path) so the logger can hand it the
-# broadcast nav convert just produced. rtk_base_ppp.default_ppp_runner matches.
-PppWithNav = Callable[[str, str], Awaitable[tuple[int, str]]]
+# broadcast nav convert just produced, and returns (rc, pos_text, ephemeris)
+# like rtk_base_ppp.PppRunner. rtk_base_ppp.default_ppp_runner matches.
+PppWithNav = Callable[[str, str], Awaitable[tuple[int, str, str]]]
 
 # Decimate to 30 s: the design notes finer sampling does not improve a static
 # PPP solution (idea-note 座標決定の手法).

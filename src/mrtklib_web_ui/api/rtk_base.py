@@ -123,6 +123,21 @@ def set_coord(mac: str, coord: dict[str, Any]) -> None:
     _coord_path(mac).write_text(json.dumps(coord, indent=2, ensure_ascii=False))
 
 
+def pending_stations() -> list[dict[str, Any]]:
+    """Stations whose coord is waiting on precise ephemeris (status 'pending'),
+    with the logged obs file to re-run. Drives POST /retry-pending — the PPP job
+    writes `obs_path` into the pending coord (rtk_base_ppp._pending_coord)."""
+    out: list[dict[str, Any]] = []
+    for mac in sorted(_read_registry()):
+        c = read_coord(mac)
+        if c.get("status") == "pending" and c.get("obs_path"):
+            out.append({
+                "mac": mac, "obs_path": c["obs_path"],
+                "obs_year": c.get("obs_year"), "obs_doy": c.get("obs_doy"),
+            })
+    return out
+
+
 class AdoptRequest(BaseModel):
     friendly: str | None = None
 
@@ -188,6 +203,18 @@ async def adopt_station(mac: str, body: AdoptRequest) -> dict[str, Any]:
         return {"mac": mac, **st}
 
 
+async def _kick_ppp(mac: str, obs_path: str, par: Optional[str], nav_path: str = "") -> None:
+    """Run one PPP job for a station. Shared by /compute and /retry-pending.
+    Lazy import avoids a circular import (rtk_base_ppp imports this module)."""
+    from mrtklib_web_ui.services import rtk_base_ppp
+
+    await rtk_base_ppp.run_ppp_job(
+        mac, obs_path,
+        lambda p: rtk_base_ppp.default_ppp_runner(p, nav_path),
+        semidyna_par=par,
+    )
+
+
 @router.post("/{mac}/compute")
 async def compute(mac: str, body: ComputeRequest) -> dict[str, str]:
     """Kick a PPP-static computation on a logged obs file (background task).
@@ -196,20 +223,33 @@ async def compute(mac: str, body: ComputeRequest) -> dict[str, str]:
     obs_path = _check_workspace_file(body.obs_path)
     nav_path = _check_workspace_file(body.nav_path) if body.nav_path else ""
 
-    # Lazy import avoids a circular import (rtk_base_ppp imports this module).
-    from mrtklib_web_ui.services import rtk_base_ppp, semidyna
+    from mrtklib_web_ui.services import semidyna
 
     par = semidyna.resolve_par_path()  # 運用者設置の SemiDyna par（無ければ ITRF のまま）
-
-    async def _run() -> None:
-        await rtk_base_ppp.run_ppp_job(
-            mac, obs_path,
-            lambda p: rtk_base_ppp.default_ppp_runner(p, nav_path),
-            semidyna_par=par,
-        )
-
-    asyncio.create_task(_run())
+    asyncio.create_task(_kick_ppp(mac, obs_path, par, nav_path))
     return {"status": "processing"}
+
+
+@router.post("/retry-pending")
+async def retry_pending() -> dict[str, Any]:
+    """Re-run every station waiting on precise ephemeris (status 'pending').
+
+    Each job re-fetches ephemeris for its obs date: now-published precise →
+    ready (cm); still missing → stays pending. Idempotent, so it is meant to be
+    hit on a schedule (precise IGS products publish ~1 day rapid / ~2 weeks
+    final) to finalize cm determination without the operator re-triggering.
+    Set MRTK_RTK_RETRY_HOURS to have the server poll this itself (main.py)."""
+    from mrtklib_web_ui.services import semidyna
+
+    par = semidyna.resolve_par_path()
+    kicked: list[str] = []
+    for job in pending_stations():
+        p = resolve_path(job["obs_path"])
+        if not is_within(p, WORKSPACE_ROOT) or not p.is_file():
+            continue  # logged obs was cleaned up — leave the pending record as-is
+        asyncio.create_task(_kick_ppp(job["mac"], str(p), par))
+        kicked.append(job["mac"])
+    return {"retried": len(kicked), "stations": kicked}
 
 
 @router.post("/{mac}/log")

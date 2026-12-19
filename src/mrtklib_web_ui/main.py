@@ -2,10 +2,12 @@
 
 import asyncio
 import importlib.metadata
+import logging
+import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +31,38 @@ from mrtklib_web_ui.services.stream_monitor_service import on_relay_log, stop_al
 # Static files directory (set in Docker build)
 STATIC_DIR = Path("/app/static")
 
+logger = logging.getLogger(__name__)
+
+
+def _start_rtk_retry_poller() -> Optional["asyncio.Task[None]"]:
+    """Start a background loop that re-runs RTK base stations pending precise
+    ephemeris every MRTK_RTK_RETRY_HOURS hours. Returns None (no task) when the
+    env var is unset or <= 0, so there is no daemon unless the operator opts in."""
+    try:
+        hours = float(os.environ.get("MRTK_RTK_RETRY_HOURS", "").strip() or "0")
+    except ValueError:
+        hours = 0.0
+    if hours <= 0:
+        return None
+
+    interval_s = hours * 3600.0
+
+    async def _loop() -> None:
+        while True:
+            try:
+                await asyncio.sleep(interval_s)
+                result = await rtk_base.retry_pending()
+                if result["retried"]:
+                    logger.info("rtk retry: re-ran %d pending station(s): %s",
+                                result["retried"], ", ".join(result["stations"]))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — a bad cycle must not kill the loop
+                logger.exception("rtk retry poller cycle failed")
+
+    logger.info("rtk retry poller enabled: every %g h", hours)
+    return asyncio.create_task(_loop())
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -46,7 +80,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Setup .netrc from environment variables if not already mounted
     from mrtklib_web_ui.services.credentials import setup_netrc_from_env
     setup_netrc_from_env()
+
+    # Optional: periodically re-run RTK base stations waiting on precise
+    # ephemeris (status 'pending') so cm determination finalizes on its own once
+    # the IGS product publishes. Off unless MRTK_RTK_RETRY_HOURS > 0 — a single
+    # container needs no always-on daemon by default.
+    retry_task = _start_rtk_retry_poller()
     yield
+    if retry_task is not None:
+        retry_task.cancel()
     # Shutdown: tear down the CLAS pipeline first so its child processes
     # get a clean stop signal before we kill them in the loop below.
     try:

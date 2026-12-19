@@ -83,7 +83,7 @@ def test_run_logging_job_success(recorder, caster, monkeypatch, tmp_path):
 
     async def ppp(obs, nav):
         seen["ppp_obs"], seen["ppp_nav"] = obs, nav
-        return 0, POS_LLH
+        return 0, POS_LLH, "precise"
 
     coord = asyncio.run(rtk_base_logger.run_logging_job(MAC, 60.0, relay, convert, ppp))
     assert seen["url"] == f"ntrip://caster:2101/s3ntrip-{MAC}"
@@ -111,7 +111,7 @@ def test_run_logging_job_passes_broadcast_nav(recorder, caster, monkeypatch, tmp
 
     async def ppp(obs, nav):
         got["nav"] = nav
-        return 0, POS_LLH
+        return 0, POS_LLH, "precise"
 
     asyncio.run(rtk_base_logger.run_logging_job(MAC, 60.0, relay, convert, ppp))
     assert got["nav"].endswith(f"{MAC}.nav")
