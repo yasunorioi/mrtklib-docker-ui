@@ -16,6 +16,7 @@ are a future provisioning layer, not built here).
 
 import asyncio
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -179,9 +180,11 @@ async def list_stations() -> list[dict[str, Any]]:
 @router.get("/{mac}/coord")
 async def get_coord(mac: str) -> dict[str, Any]:
     """Device polls its determined coordinate. The first poll registers the
-    station as 'new' (the MAC hook)."""
+    station as 'new' (the MAC hook) and, when a caster is configured, auto-starts
+    the logging→PPP job so the operator need only tap 'survey' on the device."""
     mac = _check_mac(mac)
     await _touch_station(mac)
+    _autostart_logging(mac)
     return read_coord(mac)
 
 
@@ -252,6 +255,53 @@ async def retry_pending() -> dict[str, Any]:
     return {"retried": len(kicked), "stations": kicked}
 
 
+def _log_hours_default() -> float:
+    """Logging window for an auto-started job, from MRTK_RTK_LOG_HOURS (default
+    1h; the design wants ≥1–3h, ideally 24h — the operator tunes it by env)."""
+    try:
+        h = float(os.environ.get("MRTK_RTK_LOG_HOURS", "").strip() or "1")
+    except ValueError:
+        h = 1.0
+    return h if h > 0 else 1.0
+
+
+async def _kick_logging(mac: str, duration_s: float, par: Optional[str]) -> None:
+    """Run one subscribe→log→convert→PPP job. Shared by /log and the auto-start
+    on first coord poll. Lazy import avoids a circular import (the services
+    import this module)."""
+    from mrtklib_web_ui.services import rtk_base_logger, rtk_base_ppp
+
+    await rtk_base_logger.run_logging_job(
+        mac, duration_s,
+        rtk_base_logger.default_relay_runner,
+        rtk_base_logger.default_convert_runner,
+        rtk_base_ppp.default_ppp_runner,
+        semidyna_par=par,
+    )
+
+
+def _autostart_logging(mac: str) -> bool:
+    """On the device's first coord poll (it polls only after Survey-In converges
+    and it is pushing RTCM), kick the cloud logging→PPP automatically so the
+    operator taps nothing beyond the station's own survey button. Idempotent:
+    only when no job has started yet (coord status 'none') and a caster is
+    configured. Reserves the status synchronously so a rapid second poll does not
+    double-kick. Returns True if a job was started."""
+    if read_coord(mac).get("status") != "none":
+        return False
+
+    from mrtklib_web_ui.services import rtk_base_logger, semidyna
+
+    mountpoint = rtk_base_logger.station_mountpoint(mac)
+    if rtk_base_logger.caster_source_url(mountpoint) is None:
+        return False  # no caster → nothing to subscribe to; leave status 'none'
+
+    set_coord(mac, {"status": "queued", "mountpoint": mountpoint, "queued_at": _now()})
+    par = semidyna.resolve_par_path()
+    asyncio.create_task(_kick_logging(mac, _log_hours_default() * 3600.0, par))
+    return True
+
+
 @router.post("/{mac}/log")
 async def log_and_compute(mac: str, body: LogRequest) -> dict[str, str]:
     """Kick the caster-subscription logger (background): subscribe to the
@@ -262,24 +312,13 @@ async def log_and_compute(mac: str, body: LogRequest) -> dict[str, str]:
         raise HTTPException(status_code=400, detail="duration_hours must be > 0")
 
     # Lazy import avoids a circular import (the services import this module).
-    from mrtklib_web_ui.services import rtk_base_logger, rtk_base_ppp, semidyna
+    from mrtklib_web_ui.services import rtk_base_logger, semidyna
 
     if rtk_base_logger.caster_source_url(rtk_base_logger.station_mountpoint(mac)) is None:
         raise HTTPException(status_code=400, detail="No caster configured (set MRTK_RTK_CASTER)")
 
     par = semidyna.resolve_par_path()  # 運用者設置の SemiDyna par（無ければ ITRF のまま）
-    duration_s = body.duration_hours * 3600.0
-
-    async def _run() -> None:
-        await rtk_base_logger.run_logging_job(
-            mac, duration_s,
-            rtk_base_logger.default_relay_runner,
-            rtk_base_logger.default_convert_runner,
-            rtk_base_ppp.default_ppp_runner,
-            semidyna_par=par,
-        )
-
-    asyncio.create_task(_run())
+    asyncio.create_task(_kick_logging(mac, body.duration_hours * 3600.0, par))
     return {"status": "logging"}
 
 

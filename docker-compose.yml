@@ -38,6 +38,7 @@ services:
       - MRTK_RTK_CASTER=${MRTK_RTK_CASTER:-}
       - MRTK_RTK_CASTER_USER=${MRTK_RTK_CASTER_USER:-}
       - MRTK_RTK_CASTER_PASS=${MRTK_RTK_CASTER_PASS:-}
+      - MRTK_RTK_LOG_HOURS=${MRTK_RTK_LOG_HOURS:-}
       - MRTK_RTK_RETRY_HOURS=${MRTK_RTK_RETRY_HOURS:-}
       # Operator-provided SemiDyna par (not bundled); absent → coord stays ITRF
       - MRTK_SEMIDYNA_PAR=${MRTK_SEMIDYNA_PAR:-}

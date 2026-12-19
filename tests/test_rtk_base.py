@@ -16,6 +16,9 @@ def client(tmp_path, monkeypatch):
     # Redirect the /workspace-backed storage to a tmp dir for the test.
     monkeypatch.setattr(rtk_base, "RTK_BASE_DIR", tmp_path / "rtk_base")
     monkeypatch.setattr(rtk_base, "STATIONS_FILE", tmp_path / "rtk_base" / "stations.json")
+    # Default to no caster so a coord poll does not auto-start logging; tests
+    # that exercise auto-start set MRTK_RTK_CASTER themselves.
+    monkeypatch.delenv("MRTK_RTK_CASTER", raising=False)
     return TestClient(app)
 
 
@@ -143,3 +146,40 @@ def test_retry_pending_none_waiting(client):
     r = client.post("/api/rtk-base/retry-pending")
     assert r.status_code == 200
     assert r.json() == {"retried": 0, "stations": []}
+
+
+# ── auto-start logging on first coord poll (one-tap UX) ──────────────────────
+
+def test_coord_poll_no_autostart_without_caster(client):
+    # No caster configured: a poll just registers the station, status stays none.
+    assert client.get(f"/api/rtk-base/{MAC}/coord").json() == {"status": "none"}
+
+
+def test_coord_poll_autostarts_logging_once(client, monkeypatch):
+    monkeypatch.setenv("MRTK_RTK_CASTER", "caster:2101")
+    scheduled = []
+
+    def fake_create_task(coro):
+        coro.close()  # we only assert it was scheduled; don't run the job
+        scheduled.append(1)
+
+    monkeypatch.setattr(rtk_base.asyncio, "create_task", fake_create_task)
+
+    # First poll reserves the station (status -> queued) and kicks one job.
+    assert client.get(f"/api/rtk-base/{MAC}/coord").json()["status"] == "queued"
+    # A rapid second poll sees the reservation and must not double-kick.
+    assert client.get(f"/api/rtk-base/{MAC}/coord").json()["status"] == "queued"
+    assert len(scheduled) == 1
+
+
+def test_coord_poll_no_autostart_when_already_ready(client, monkeypatch):
+    client.get(f"/api/rtk-base/{MAC}/coord")  # register (no caster yet → none)
+    rtk_base.set_coord(MAC, {"status": "ready", "frame": "ITRF (current epoch)"})
+
+    monkeypatch.setenv("MRTK_RTK_CASTER", "caster:2101")
+    scheduled = []
+    monkeypatch.setattr(rtk_base.asyncio, "create_task", lambda coro: scheduled.append(coro.close()))
+
+    r = client.get(f"/api/rtk-base/{MAC}/coord")
+    assert r.json()["status"] == "ready"
+    assert scheduled == []  # a determined station is never re-logged on poll
