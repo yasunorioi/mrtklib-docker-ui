@@ -271,6 +271,40 @@ class IgsProductRequest(BaseModel):
     dest_dir: str = str(DOWNLOADS_DIR / "igs")
 
 
+def igs_product_url(product_type: str, year: int, doy: int, analysis_center: str = "IGS") -> tuple[str, str]:
+    """(filename, CDDIS url) for an IGS product. brdc = mixed broadcast nav;
+    sp3/clk = final precise orbit/clock (OPSFIN, ~2-week latency); erp."""
+    gps_week = _doy_to_gps_week(year, doy)
+    base_url = "https://cddis.nasa.gov/archive/gnss/products"
+    ac = analysis_center.upper()[:3]
+    if product_type == "brdc":
+        filename = f"BRDC00IGS_R_{year:04d}{doy:03d}0000_01D_MN.rnx.gz"
+    elif product_type == "sp3":
+        filename = f"{ac}0OPSFIN_{year:04d}{doy:03d}0000_01D_15M_ORB.SP3.gz"
+    elif product_type == "clk":
+        filename = f"{ac}0OPSFIN_{year:04d}{doy:03d}0000_01D_30S_CLK.CLK.gz"
+    elif product_type == "erp":
+        filename = f"igs{year % 100:02d}P{gps_week}.erp.Z"
+    else:
+        raise ValueError(f"Unknown product type: {product_type}")
+    return filename, f"{base_url}/{gps_week}/{filename}"
+
+
+async def fetch_igs_product(
+    product_type: str, year: int, doy: int, dest_dir: Path, analysis_center: str = "IGS"
+) -> Path | None:
+    """Fetch an IGS product to dest_dir via CDDIS (needs Earthdata creds).
+    Returns the local path on success (or if already cached), else None.
+    Reusable by the base-station PPP ephemeris cache (rtk_base_eph)."""
+    cred = get_credential("earthdata")
+    if not cred:
+        return None
+    filename, url = igs_product_url(product_type, year, doy, analysis_center)
+    dest = Path(dest_dir) / filename
+    entry = await _download_file(url, dest, auth=cred)
+    return dest if entry["status"] in ("completed", "skipped") else None
+
+
 @router.post("/igs/products")
 async def download_igs_products(body: IgsProductRequest) -> dict[str, Any]:
     """Download IGS products (requires NASA Earthdata credentials)."""
@@ -278,30 +312,11 @@ async def download_igs_products(body: IgsProductRequest) -> dict[str, Any]:
     cred = get_credential("earthdata")
     if not cred:
         raise HTTPException(401, "NASA Earthdata credentials required")
-
-    # Build URL based on product type
-    gps_week = _doy_to_gps_week(body.year, body.doy)
-    base_url = "https://cddis.nasa.gov/archive/gnss/products"
-
-    if body.product_type == "brdc":
-        filename = f"BRDC00IGS_R_{body.year:04d}{body.doy:03d}0000_01D_MN.rnx.gz"
-        url = f"{base_url}/{gps_week}/{filename}"
-    elif body.product_type == "sp3":
-        ac = body.analysis_center.upper()[:3]
-        filename = f"{ac}0OPSFIN_{body.year:04d}{body.doy:03d}0000_01D_15M_ORB.SP3.gz"
-        url = f"{base_url}/{gps_week}/{filename}"
-    elif body.product_type == "clk":
-        ac = body.analysis_center.upper()[:3]
-        filename = f"{ac}0OPSFIN_{body.year:04d}{body.doy:03d}0000_01D_30S_CLK.CLK.gz"
-        url = f"{base_url}/{gps_week}/{filename}"
-    elif body.product_type == "erp":
-        filename = f"igs{body.year % 100:02d}P{gps_week}.erp.Z"
-        url = f"{base_url}/{gps_week}/{filename}"
-    else:
-        raise HTTPException(400, f"Unknown product type: {body.product_type}")
-
-    dest = dest_dir / filename
-    return await _download_file(url, dest, auth=cred)
+    try:
+        filename, url = igs_product_url(body.product_type, body.year, body.doy, body.analysis_center)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return await _download_file(url, dest_dir / filename, auth=cred)
 
 
 # ── GSI CORS ────────────────────────────────────────────────────────────

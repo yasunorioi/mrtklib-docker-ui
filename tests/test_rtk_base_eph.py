@@ -1,0 +1,77 @@
+"""Tests for base-station PPP ephemeris: obs-date parsing + the cache/fallback
+orchestration (fetch injected, so no network / Earthdata needed)."""
+
+import asyncio
+
+from mrtklib_web_ui.services import rtk_base_eph
+
+RINEX_HEAD = """\
+     3.04           OBSERVATION DATA    M: Mixed            RINEX VERSION / TYPE
+CONVBIN 0.7.19                          20261219 030713 UTC PGM / RUN BY / DATE
+     2026    12    19    03    23   00.0000000     GPS         TIME OF FIRST OBS
+                                                            END OF HEADER
+"""
+
+
+def test_obs_date_parses_time_of_first_obs(tmp_path):
+    p = tmp_path / "x.obs"
+    p.write_text(RINEX_HEAD)
+    # 2026-12-19 is day-of-year 353
+    assert rtk_base_eph.obs_date(str(p)) == (2026, 353)
+
+
+def test_obs_date_none_when_absent(tmp_path):
+    p = tmp_path / "x.obs"
+    p.write_text("     3.04           OBSERVATION DATA\n                 END OF HEADER\n")
+    assert rtk_base_eph.obs_date(str(p)) is None
+    assert rtk_base_eph.obs_date(str(tmp_path / "missing.obs")) is None
+
+
+def _fetch_factory(available):
+    calls = []
+
+    async def fetch(pt, year, doy, dest_dir):
+        calls.append((pt, year, doy))
+        return (dest_dir / f"{pt}.gz") if pt in available else None
+
+    return fetch, calls
+
+
+def test_ensure_products_precise_when_sp3_and_clk(tmp_path):
+    fetch, calls = _fetch_factory({"brdc", "sp3", "clk"})
+    out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
+    assert out["nav"].endswith("brdc.gz")
+    assert out["sp3"].endswith("sp3.gz") and out["clk"].endswith("clk.gz")
+    assert ("brdc", 2026, 353) in calls
+
+
+def test_ensure_products_broadcast_only_when_precise_missing(tmp_path):
+    fetch, _ = _fetch_factory({"brdc"})  # sp3/clk 404 (not yet published)
+    out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
+    assert out["nav"].endswith("brdc.gz")
+    assert out["sp3"] is None and out["clk"] is None
+
+
+def test_ensure_products_half_precise_is_dropped(tmp_path):
+    fetch, _ = _fetch_factory({"brdc", "sp3"})  # clk missing -> precise unusable
+    out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
+    assert out["sp3"] is None and out["clk"] is None
+
+
+def test_ensure_products_skips_precise_when_not_wanted(tmp_path):
+    fetch, calls = _fetch_factory({"brdc", "sp3", "clk"})
+    out = asyncio.run(
+        rtk_base_eph.ensure_products(2026, 353, fetch, want_precise=False, cache_dir=tmp_path)
+    )
+    assert out["nav"].endswith("brdc.gz")
+    assert out["sp3"] is None
+    assert [c[0] for c in calls] == ["brdc"]  # no sp3/clk fetch attempted
+
+
+def test_igs_product_url_templates():
+    from mrtklib_web_ui.api.downloader import igs_product_url
+    fn, url = igs_product_url("brdc", 2026, 353)
+    assert fn == "BRDC00IGS_R_20263530000_01D_MN.rnx.gz"
+    assert url.endswith(fn) and "cddis.nasa.gov" in url
+    fn_sp3, _ = igs_product_url("sp3", 2026, 353)
+    assert fn_sp3 == "IGS0OPSFIN_20263530000_01D_15M_ORB.SP3.gz"
