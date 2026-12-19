@@ -32,7 +32,7 @@ def test_first_coord_poll_registers_new(client):
     st = stations[0]
     assert st["mac"] == MAC
     assert st["state"] == "new"
-    assert st["mountpoint"] == f"s3ntrip-{MAC}"
+    assert st["mountpoint"] == MAC  # kit self-names by MAC when none reported
     assert st["coord_status"] == "none"
     assert st["first_seen"] and st["adopted_at"] is None
 
@@ -170,6 +170,43 @@ def test_coord_poll_autostarts_logging_once(client, monkeypatch):
     # A rapid second poll sees the reservation and must not double-kick.
     assert client.get(f"/api/rtk-base/{MAC}/coord").json()["status"] == "queued"
     assert len(scheduled) == 1
+
+
+def test_coord_poll_stores_reported_mountpoint(client):
+    # The device reports the caster mountpoint it pushes to; the cloud stores it
+    # so the logger subscribes to the right one (not the MAC default).
+    client.get(f"/api/rtk-base/{MAC}/coord?mp=eniwa-f9p")
+    assert client.get("/api/rtk-base/stations").json()[0]["mountpoint"] == "eniwa-f9p"
+    # An invalid mountpoint is ignored, keeping the previous value.
+    client.get(f"/api/rtk-base/{MAC}/coord?mp=bad/slash")
+    assert client.get("/api/rtk-base/stations").json()[0]["mountpoint"] == "eniwa-f9p"
+
+
+def test_coord_poll_autostart_uses_reported_mountpoint(client, monkeypatch):
+    monkeypatch.setenv("MRTK_RTK_CASTER", "caster:2101")
+    seen = {}
+    monkeypatch.setattr(rtk_base.asyncio, "create_task", lambda coro: (coro.close(), seen))
+
+    from mrtklib_web_ui.services import rtk_base_logger
+    client.get(f"/api/rtk-base/{MAC}/coord?mp=eniwa-f9p")
+    assert rtk_base_logger.station_mountpoint(MAC) == "eniwa-f9p"
+
+
+def test_reset_coord_reenables_autostart(client, monkeypatch):
+    monkeypatch.setenv("MRTK_RTK_CASTER", "caster:2101")
+    kicks = []
+    monkeypatch.setattr(rtk_base.asyncio, "create_task", lambda coro: kicks.append(coro.close()))
+
+    assert client.get(f"/api/rtk-base/{MAC}/coord").json()["status"] == "queued"  # 1st kick
+    assert len(kicks) == 1
+    rtk_base.set_coord(MAC, {"status": "ready"})  # survey finished
+    assert client.get(f"/api/rtk-base/{MAC}/coord").json()["status"] == "ready"   # no re-kick
+    assert len(kicks) == 1
+
+    # Re-survey: reset drops the coordinate, so the next poll kicks a fresh job.
+    assert client.post(f"/api/rtk-base/{MAC}/reset").json() == {"status": "none"}
+    assert client.get(f"/api/rtk-base/{MAC}/coord").json()["status"] == "queued"
+    assert len(kicks) == 2
 
 
 def test_coord_poll_no_autostart_when_already_ready(client, monkeypatch):

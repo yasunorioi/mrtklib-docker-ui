@@ -137,12 +137,13 @@ def caster_source_url(mountpoint: str) -> Optional[str]:
 
 
 def station_mountpoint(mac: str) -> str:
-    """The caster mountpoint for a station: the registry value if present,
-    else the derived default (`s3ntrip-<mac>`, matching the FW's auto-naming)."""
+    """The caster mountpoint for a station: the registry value (what the device
+    reported via coord poll ?mp=) if present, else the bare MAC (the kit's
+    self-naming default)."""
     st = rtk_base.get_station(mac)
     if st and st.get("mountpoint"):
         return str(st["mountpoint"])
-    return f"s3ntrip-{mac}"
+    return mac
 
 
 async def run_logging_job(

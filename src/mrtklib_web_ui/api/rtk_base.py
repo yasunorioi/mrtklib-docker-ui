@@ -33,6 +33,7 @@ RTK_BASE_DIR = WORKSPACE_ROOT / "rtk_base"
 STATIONS_FILE = RTK_BASE_DIR / "stations.json"
 
 _MAC_RE = re.compile(r"^[0-9a-f]{12}$")
+_MOUNTPOINT_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _registry_lock = asyncio.Lock()
 
 
@@ -43,6 +44,16 @@ def _check_mac(mac: str) -> str:
     if not _MAC_RE.match(canon):
         raise HTTPException(status_code=400, detail="MAC must be 12 hex digits")
     return canon
+
+
+def _clean_mountpoint(mp: Optional[str]) -> Optional[str]:
+    """A caster mountpoint the device reports on its coord poll. Restricted to
+    NTRIP-safe chars so it is safe to put in the subscription URL; anything
+    invalid is ignored (returns None → keep the existing/default)."""
+    if not mp:
+        return None
+    mp = mp.strip()
+    return mp if _MOUNTPOINT_RE.match(mp) else None
 
 
 def _now() -> str:
@@ -77,8 +88,13 @@ def get_station(mac: str) -> Optional[dict[str, Any]]:
     return _read_registry().get(mac)
 
 
-async def _touch_station(mac: str) -> dict[str, Any]:
-    """Register the station as 'new' on first contact; refresh last_seen after."""
+async def _touch_station(mac: str, mountpoint: Optional[str] = None) -> dict[str, Any]:
+    """Register the station as 'new' on first contact; refresh last_seen after.
+
+    `mountpoint` is what the device reports it pushes RTCM to (coord poll ?mp=).
+    The device is the source of truth, so a reported value is stored/updated; the
+    default for a never-reporting station is the bare MAC (the kit self-names by
+    MAC — no per-station mountpoint config needed)."""
     async with _registry_lock:
         reg = _read_registry()
         st = reg.get(mac)
@@ -86,13 +102,15 @@ async def _touch_station(mac: str) -> dict[str, Any]:
             st = {
                 "state": "new",  # new -> (operator adopt) -> active
                 "friendly": None,
-                "mountpoint": f"s3ntrip-{mac}",
+                "mountpoint": mountpoint or mac,
                 "first_seen": _now(),
                 "last_seen": _now(),
                 "adopted_at": None,
             }
         else:
             st["last_seen"] = _now()
+            if mountpoint:
+                st["mountpoint"] = mountpoint
         reg[mac] = st
         _write_registry(reg)
         return st
@@ -178,12 +196,15 @@ async def list_stations() -> list[dict[str, Any]]:
 
 
 @router.get("/{mac}/coord")
-async def get_coord(mac: str) -> dict[str, Any]:
+async def get_coord(mac: str, mp: Optional[str] = None) -> dict[str, Any]:
     """Device polls its determined coordinate. The first poll registers the
     station as 'new' (the MAC hook) and, when a caster is configured, auto-starts
-    the logging→PPP job so the operator need only tap 'survey' on the device."""
+    the logging→PPP job so the operator need only tap 'survey' on the device.
+
+    `mp` is the caster mountpoint the device pushes RTCM to (so the cloud logger
+    subscribes to the right one); omitted → the stored/default mountpoint."""
     mac = _check_mac(mac)
-    await _touch_station(mac)
+    await _touch_station(mac, _clean_mountpoint(mp))
     _autostart_logging(mac)
     return read_coord(mac)
 
@@ -320,6 +341,16 @@ async def log_and_compute(mac: str, body: LogRequest) -> dict[str, str]:
     par = semidyna.resolve_par_path()  # 運用者設置の SemiDyna par（無ければ ITRF のまま）
     asyncio.create_task(_kick_logging(mac, body.duration_hours * 3600.0, par))
     return {"status": "logging"}
+
+
+@router.post("/{mac}/reset")
+async def reset_coord(mac: str) -> dict[str, str]:
+    """Device re-survey: drop the determined coordinate (status → none) so the
+    next coord poll auto-starts a fresh logging→PPP. Without this a re-survey
+    would re-adopt the stale 'ready' coordinate from the previous location."""
+    mac = _check_mac(mac)
+    set_coord(mac, {"status": "none"})
+    return {"status": "none"}
 
 
 @router.delete("/{mac}")

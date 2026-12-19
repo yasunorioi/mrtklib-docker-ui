@@ -43,7 +43,7 @@ def test_caster_source_url_with_credentials(monkeypatch):
 
 def test_station_mountpoint_derives_default(monkeypatch):
     monkeypatch.setattr(rtk_base, "get_station", lambda mac: None)
-    assert rtk_base_logger.station_mountpoint(MAC) == f"s3ntrip-{MAC}"
+    assert rtk_base_logger.station_mountpoint(MAC) == MAC
 
 
 def test_station_mountpoint_honours_registry(monkeypatch):
@@ -86,7 +86,7 @@ def test_run_logging_job_success(recorder, caster, monkeypatch, tmp_path):
         return 0, POS_LLH, "precise"
 
     coord = asyncio.run(rtk_base_logger.run_logging_job(MAC, 60.0, relay, convert, ppp))
-    assert seen["url"] == f"ntrip://caster:2101/s3ntrip-{MAC}"
+    assert seen["url"] == f"ntrip://caster:2101/{MAC}"
     assert coord["status"] == "ready"
     assert coord["llh"]["lat"] == pytest.approx(43.0000010)
     # logging status published first, ready last
