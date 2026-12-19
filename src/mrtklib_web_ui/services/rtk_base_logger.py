@@ -42,6 +42,77 @@ PppWithNav = Callable[[str, str], Awaitable[tuple[int, str]]]
 LOG_INTERVAL_S = 30
 
 
+# ── RTCM3 MSM normalization (ZED-F9P multiple-message-bit quirk) ───────────────
+#
+# The ZED-F9P emits every MSM message with the "multiple message bit" (DF393,
+# payload bit 54) set to 1 — i.e. it never signals the last message of an epoch.
+# A strict RTKLIB/mrtk converter flushes an observation epoch only on DF393=0,
+# so `mrtk convert` on the raw F9P stream yields ZERO RINEX epochs (verified in
+# the container; a Trimble MSM7 base with DF393=0 terminators converts fine).
+# Clearing DF393 on each MSM frame (and fixing the CRC) makes every message a
+# self-terminating epoch, which the converter accepts. Non-MSM frames (1005,
+# 1230, ephemeris, …) and bad-CRC bytes pass through unchanged. This runs cloud
+# -side before convert, so the FW and the (real-rover-compatible) RTK broadcast
+# are untouched.
+
+def _crc24q(data: bytes) -> int:
+    crc = 0
+    for b in data:
+        crc ^= b << 16
+        for _ in range(8):
+            crc <<= 1
+            if crc & 0x1000000:
+                crc ^= 0x1864CFB
+    return crc & 0xFFFFFF
+
+
+def _is_msm(msg: int) -> bool:
+    """RTCM3 MSM1–7 for any GNSS: 1071–1077, 1081–1087, … 1131–1137."""
+    return (msg // 10) in (107, 108, 109, 110, 111, 112, 113) and 1 <= (msg % 10) <= 7
+
+
+_MMB_BYTE = 54 // 8       # DF393 is payload bit 54 …
+_MMB_MASK = 1 << (7 - 54 % 8)  # … bit 6 of byte 6 (0x02)
+
+
+def normalize_rtcm_mmb(raw: bytes) -> tuple[bytes, int, int]:
+    """Clear the MSM multiple-message bit (DF393) on every MSM frame so a strict
+    converter flushes each epoch. Returns (output, n_frames, n_cleared).
+
+    Walks RTCM3 frames (0xD3, 10-bit length, payload, 3-byte CRC24Q). A frame
+    with a valid CRC whose message is MSM gets DF393 cleared and its CRC redone;
+    every other valid frame is copied verbatim. A byte that does not start a
+    valid frame is skipped (resync), dropping stream junk and partial frames.
+    """
+    out = bytearray()
+    i = 0
+    n_frames = n_cleared = 0
+    n = len(raw)
+    while i + 6 <= n:
+        if raw[i] != 0xD3 or (raw[i + 1] & 0xFC) != 0:
+            i += 1
+            continue
+        ln = ((raw[i + 1] & 0x03) << 8) | raw[i + 2]
+        if i + 3 + ln + 3 > n:
+            break
+        header, payload = raw[i:i + 3], raw[i + 3:i + 3 + ln]
+        crc = int.from_bytes(raw[i + 3 + ln:i + 6 + ln], "big")
+        if _crc24q(header + payload) != crc:
+            i += 1  # false preamble; resync
+            continue
+        n_frames += 1
+        msg = (payload[0] << 4) | (payload[1] >> 4) if len(payload) >= 2 else -1
+        if _is_msm(msg) and len(payload) > _MMB_BYTE and payload[_MMB_BYTE] & _MMB_MASK:
+            payload = bytearray(payload)
+            payload[_MMB_BYTE] &= ~_MMB_MASK
+            out += header + payload + _crc24q(header + bytes(payload)).to_bytes(3, "big")
+            n_cleared += 1
+        else:
+            out += raw[i:i + 6 + ln]
+        i += 3 + ln + 3
+    return bytes(out), n_frames, n_cleared
+
+
 def _now() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
 
@@ -180,12 +251,24 @@ async def default_convert_runner(rtcm_path: str, obs_path: str, nav_path: str) -
 
     Container-only. Precise ephemeris for PPP is wired separately (see
     rtk_base_ppp.default_ppp_runner TODO); here we emit the broadcast nav.
+
+    The captured stream is first MSM-normalized (see normalize_rtcm_mmb) so the
+    converter actually flushes epochs; without it the F9P stream yields 0 obs.
     """
+    conv_in = rtcm_path
+    try:
+        out, n_frames, n_cleared = normalize_rtcm_mmb(Path(rtcm_path).read_bytes())
+        conv_in = rtcm_path + ".norm"
+        Path(conv_in).write_bytes(out)
+        logger.info("rtcm normalize: %d frames, DF393 cleared on %d", n_frames, n_cleared)
+    except OSError as e:
+        logger.warning("rtcm normalize skipped (%s); converting raw", e)
+
     cmd = [
         "mrtk", "convert", "-r", "rtcm3",
         "-ti", str(LOG_INTERVAL_S),
         "-o", obs_path, "-n", nav_path,
-        rtcm_path,
+        conv_in,
     ]
     proc = await asyncio.create_subprocess_exec(
         *cmd,

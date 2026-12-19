@@ -167,6 +167,66 @@ def test_run_logging_job_relay_raises(recorder, caster, monkeypatch, tmp_path):
     assert coord["status"] == "failed" and "boom" in coord["error"]
 
 
+# ── RTCM3 MSM normalization (F9P multiple-message-bit quirk) ──────────────────
+
+def _frame(msg: int, mmb: int, extra: bytes = b"\x00" * 6) -> bytes:
+    """Build a minimal RTCM3 frame: 12-bit msg, 12-bit sta, 30-bit time, 1-bit
+    DF393 (mmb), then padding. Enough header bytes to carry bit 54."""
+    bits = (msg << (120 - 12)) | (0 << (120 - 24)) | (0 << (120 - 54)) | (mmb << (120 - 55))
+    payload = bits.to_bytes(15, "big") + extra
+    header = bytes([0xD3, (len(payload) >> 8) & 0x03, len(payload) & 0xFF])
+    return header + payload + rtk_base_logger._crc24q(header + payload).to_bytes(3, "big")
+
+
+def _read_mmb(frame: bytes) -> int:
+    payload = frame[3:-3]
+    return (payload[rtk_base_logger._MMB_BYTE] & rtk_base_logger._MMB_MASK) and 1 or 0
+
+
+def test_normalize_clears_mmb_on_msm_and_fixes_crc():
+    raw = _frame(1074, mmb=1) + _frame(1084, mmb=1) + _frame(1094, mmb=1)
+    out, n_frames, n_cleared = rtk_base_logger.normalize_rtcm_mmb(raw)
+    assert n_frames == 3 and n_cleared == 3
+    # every output frame has mmb=0 and a valid CRC
+    i = 0
+    seen = 0
+    while i < len(out):
+        ln = ((out[i + 1] & 3) << 8) | out[i + 2]
+        frame = out[i:i + 6 + ln]
+        assert rtk_base_logger._crc24q(frame[:-3]) == int.from_bytes(frame[-3:], "big")
+        assert _read_mmb(frame) == 0
+        seen += 1
+        i += 6 + ln
+    assert seen == 3
+
+
+def test_normalize_passes_non_msm_through_unchanged():
+    raw = _frame(1005, mmb=1)  # 1005 is not MSM; must be copied verbatim
+    out, n_frames, n_cleared = rtk_base_logger.normalize_rtcm_mmb(raw)
+    assert n_frames == 1 and n_cleared == 0
+    assert out == raw
+
+
+def test_normalize_leaves_already_zero_mmb():
+    raw = _frame(1077, mmb=0)
+    out, _n, n_cleared = rtk_base_logger.normalize_rtcm_mmb(raw)
+    assert n_cleared == 0 and out == raw
+
+
+def test_normalize_resyncs_past_junk_and_bad_crc():
+    good = _frame(1074, mmb=1)
+    bad = bytes([0xD3, 0x00, 0x02, 0xAA, 0xBB, 0x00, 0x00, 0x00])  # bad CRC frame
+    raw = b"\x00\xff" + bad + good  # leading junk + a bad-CRC D3 + a good frame
+    out, n_frames, n_cleared = rtk_base_logger.normalize_rtcm_mmb(raw)
+    assert n_frames == 1 and n_cleared == 1  # only the good frame survives
+    assert _read_mmb(out) == 0
+
+
+def test_is_msm_classification():
+    assert all(rtk_base_logger._is_msm(m) for m in (1074, 1077, 1084, 1094, 1117, 1127))
+    assert not any(rtk_base_logger._is_msm(m) for m in (1005, 1006, 1230, 1019, 1070, 1078))
+
+
 def test_default_ppp_runner_signature_matches_logger():
     # The logger hands its PPP runner (obs, nav); default_ppp_runner must accept it.
     import inspect

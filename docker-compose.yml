@@ -34,6 +34,12 @@ services:
       - EARTHDATA_PASSWORD=${EARTHDATA_PASSWORD:-}
       - GSI_USER=${GSI_USER:-}
       - GSI_PASSWORD=${GSI_PASSWORD:-}
+      # RTK base-station caster the cloud subscribes to (see .env.example)
+      - MRTK_RTK_CASTER=${MRTK_RTK_CASTER:-}
+      - MRTK_RTK_CASTER_USER=${MRTK_RTK_CASTER_USER:-}
+      - MRTK_RTK_CASTER_PASS=${MRTK_RTK_CASTER_PASS:-}
+      # Operator-provided SemiDyna par (not bundled); absent → coord stays ITRF
+      - MRTK_SEMIDYNA_PAR=${MRTK_SEMIDYNA_PAR:-}
     # devices:
     #   - "${CLAS_INPUT_DEVICE:-/dev/ttyUSB0}:${CLAS_INPUT_DEVICE:-/dev/ttyUSB0}"
     restart: unless-stopped

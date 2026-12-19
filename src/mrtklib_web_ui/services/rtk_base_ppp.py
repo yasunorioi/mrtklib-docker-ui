@@ -162,20 +162,20 @@ async def default_ppp_runner(obs_path: str, nav_path: str = "") -> tuple[int, st
     products from the EARTHDATA downloader) against a real run.
     """
     from mrtklib_web_ui.services.mrtk_post_service import (
-        InputFiles,
         MrtkPostConfig,
+        MrtkPostInputFiles,
         MrtkPostJob,
         MrtkPostService,
     )
 
     out_pos = str(Path(obs_path).with_suffix(".pos"))
     config = MrtkPostConfig()
-    config.positioning_mode = "ppp-static"
+    config.positioning.positioning_mode = "ppp-static"
     job = MrtkPostJob(
         config=config,
-        input_files=InputFiles(
+        input_files=MrtkPostInputFiles(
             rover_obs_file=obs_path,
-            base_obs_file="",
+            base_obs_file=None,
             nav_file=nav_path,
             correction_files=[],
             output_file=out_pos,
