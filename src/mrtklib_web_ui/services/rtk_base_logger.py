@@ -42,6 +42,11 @@ PppWithNav = Callable[[str, str], Awaitable[tuple[int, str, str]]]
 # PPP solution (idea-note 座標決定の手法).
 LOG_INTERVAL_S = 30
 
+# Upper bound for `mrtk convert`: a healthy convert of even a 24 h log is seconds,
+# so if it is still running after this it is hung (observed on a 3 h log) — kill
+# it so the logging job fails cleanly instead of blocking on it forever.
+CONVERT_TIMEOUT_S = 300
+
 
 # ── RTCM3 MSM normalization (ZED-F9P multiple-message-bit quirk) ───────────────
 #
@@ -278,5 +283,15 @@ async def default_convert_runner(rtcm_path: str, obs_path: str, nav_path: str) -
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
-    await proc.wait()
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=CONVERT_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        logger.warning("mrtk convert exceeded %ds (hung?); terminating", CONVERT_TIMEOUT_S)
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+        return 124  # non-zero → run_logging_job fails cleanly (timeout sentinel)
     return proc.returncode if proc.returncode is not None else 1
