@@ -26,9 +26,10 @@ pins horizontal to ~cm but leaves a larger vertical bias (ZTD / antenna PCO
 correlation) that differs between implementations — ~6 cm between mrtk and
 libgnss++ on the Tsukuba full-day set, with horizontal agreeing to 3 mm.
 
-Pure stdlib (no numpy). Formats auto-detected: RTKLIB/mrtk (`date time x y z Q`)
-and libgnss++ (`week tow x y z lat lon h status`); both carry ECEF x/y/z in
-columns 3-5.
+Pure stdlib (no numpy). Formats auto-detected: RTKLIB/mrtk (`date time x y z Q`
+or `date time lat lon h Q` in decimal degrees, the format the base-station PPP
+job writes) and libgnss++ (`week tow x y z lat lon h status`). Heights are
+ellipsoidal; llh is converted to ECEF on reading.
 """
 
 from __future__ import annotations
@@ -58,6 +59,17 @@ def ecef_to_llh(x: float, y: float, z: float) -> tuple[float, float]:
         p - _E2 * _A * math.cos(theta) ** 3,
     )
     return (lat, lon)
+
+
+def llh_to_ecef(lat_deg: float, lon_deg: float, h: float) -> tuple[float, float, float]:
+    """Geodetic lat/lon (degrees) and ellipsoidal height (m) -> ECEF (m)."""
+    lat, lon = math.radians(lat_deg), math.radians(lon_deg)
+    n = _A / math.sqrt(1.0 - _E2 * math.sin(lat) ** 2)
+    return (
+        (n + h) * math.cos(lat) * math.cos(lon),
+        (n + h) * math.cos(lat) * math.sin(lon),
+        (n * (1.0 - _E2) + h) * math.sin(lat),
+    )
 
 
 def ecef_delta_to_enu(
@@ -108,6 +120,10 @@ def parse_pos_ecef(path: Path) -> list[tuple[float, float, float]]:
             continue
         if q == 0:  # unsolved
             continue
+        # An ECEF position on the ground is ~6400 km from the origin, so values in
+        # the range of degrees can only be lat/lon.
+        if fmt == "rtklib" and abs(x) <= 90.0 and abs(y) <= 360.0:
+            x, y, z = llh_to_ecef(x, y, z)
         rows.append((x, y, z))
     return rows
 
