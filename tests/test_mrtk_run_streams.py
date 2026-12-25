@@ -1,5 +1,13 @@
 """Tests for RT input stream status (rover / base / correction)."""
 
+import asyncio
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from mrtklib_web_ui.services import mrtk_run_service
 from mrtklib_web_ui.services.mrtk_run_service import (
     STREAM_STALL_S,
     InputStreamTracker,
@@ -189,3 +197,66 @@ def test_is_stream_error():
         "HTTP/1.0 401 Unauthorized", "SOURCETABLE 200 OK\r\r\nContent-Typ",
     ):
         assert is_stream_error(msg), msg
+
+
+@pytest.mark.parametrize("password", ["secret", "sec ret", 'sec" ret', 'sec", x = ret', "s@c:ret/"])
+def test_start_does_not_log_stream_passwords(monkeypatch, tmp_path, password):
+    """The logged TOML has masked paths; the file mrtk reads has the real ones."""
+    written = []
+
+    async def no_mrtk(*cmd, **kwargs):
+        written.append(Path(cmd[cmd.index("-o") + 1]).read_text())
+        raise FileNotFoundError("mrtk")
+
+    monkeypatch.setattr(mrtk_run_service.asyncio, "create_subprocess_exec", no_mrtk)
+    monkeypatch.setattr(mrtk_run_service.tempfile, "tempdir", str(tmp_path))
+    lines = []
+
+    async def on_log(line):
+        lines.append(line)
+
+    path = f"me@example.com:{password}@caster:2101/M"
+    request = mrtk_run_service.MrtkRunStartRequest(
+        streams={name: {"type": "ntripcli", "path": path} for name in ("input_rover", "input_base")},
+    )
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(mrtk_run_service.MrtkRunService().start(request, log_callback=on_log))
+
+    inputs = tomllib.loads(written[0])["streams"]["input"]
+    assert inputs["rover"]["path"] == inputs["base"]["path"] == path
+    assert lines.count('[CONF] path   = "me@example.com:***@caster:2101/M"') == 2
+    assert password not in "\n".join(lines) and "ret" not in "\n".join(lines)
+    assert request.streams.input_rover.path == path
+
+
+@pytest.mark.parametrize("password", ['pa"ss', "pa\\qss", "pa\\tss", "pa\tss", "pa\nss", 'x"\n[y]'])
+def test_stream_strings_are_escaped(password):
+    """mrtk run ignores the whole file when it is not valid TOML (#263)."""
+    path = f"u:{password}@caster:2101/M"
+    streams = mrtk_run_service.StreamsConfigModel(
+        input_rover={"type": "ntripcli", "path": path, "format": "rtcm3"},
+        log_stream1={"type": "ntripsvr", "path": path},
+    )
+    t = tomllib.loads(mrtk_run_service.MrtkRunService().generate_run_toml({}, streams))
+    assert t["streams"]["input"]["rover"] == {"type": "ntripcli", "path": path, "format": "rtcm3"}
+    assert t["streams"]["log"]["stream1"]["path"] == path
+
+
+def test_unreadable_config_is_reported_as_an_error():
+    lines = []
+
+    async def on_log(line):
+        lines.append(line)
+
+    async def run():
+        service = mrtk_run_service.MrtkRunService()
+        service._log_callback = on_log
+        service._process = SimpleNamespace(stderr=asyncio.StreamReader())
+        service._process.stderr.feed_data(b"no options file: /tmp/x.toml. defaults used\nother\n")
+        service._process.stderr.feed_eof()
+        await service._read_stderr()
+
+    asyncio.run(run())
+    assert lines[0] == "[STDERR] no options file: /tmp/x.toml. defaults used"
+    assert lines[1].startswith("[ERROR] mrtk could not read the generated config")
+    assert lines[2:] == ["[STDERR] other"]
