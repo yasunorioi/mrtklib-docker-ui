@@ -6,6 +6,8 @@ chain is verifiable without the binary (mirrors test_rtk_base_ppp).
 """
 
 import asyncio
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -232,3 +234,41 @@ def test_default_ppp_runner_signature_matches_logger():
     import inspect
     params = list(inspect.signature(rtk_base_ppp.default_ppp_runner).parameters)
     assert params[:2] == ["obs_path", "nav_path"]
+
+
+# ── real runners: mrtk's stderr must never block it ──────────────────────────
+
+@pytest.fixture
+def chatty_mrtk(tmp_path, monkeypatch):
+    """A fake `mrtk` that writes 1 MB to stderr before its output file."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "mrtk"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "sys.stderr.write('x' * 1_000_000)\n"
+        "args = sys.argv\n"
+        "flag = '-o' if args[1] == 'convert' else '-out'\n"
+        "open(args[args.index(flag) + 1], 'w').write('data')\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_convert_runner_is_not_blocked_by_stderr(chatty_mrtk, tmp_path, monkeypatch):
+    monkeypatch.setattr(rtk_base_logger, "CONVERT_TIMEOUT_S", 10)
+    log = tmp_path / "a.rtcm3"
+    log.write_bytes(b"")
+    obs = tmp_path / "a.obs"
+    rc = asyncio.run(
+        rtk_base_logger.default_convert_runner(str(log), str(obs), str(tmp_path / "a.nav"))
+    )
+    assert rc == 0  # 124 = timed out
+    assert obs.read_text() == "data"
+
+
+def test_relay_runner_is_not_blocked_by_stderr(chatty_mrtk, tmp_path):
+    out = tmp_path / "a.rtcm3"
+    assert asyncio.run(rtk_base_logger.default_relay_runner("ntrip://x/y", str(out), 10)) == 0
+    assert out.read_text() == "data"
