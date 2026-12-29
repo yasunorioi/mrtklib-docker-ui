@@ -5,6 +5,7 @@ injected runner, so both are verifiable without the binary.
 """
 
 import asyncio
+import tomllib
 
 import pytest
 
@@ -147,3 +148,25 @@ def test_run_ppp_job_applies_semidyna(recorder, monkeypatch):
     assert "元期" in coord["frame"]
     assert coord["llh"]["lat"] == pytest.approx(43.0000010 + 1 / 3600)
     assert "ecef" in coord
+
+
+def test_precise_config_is_float_ppp_that_mrtk_accepts():
+    # mrtk refuses correction=igs with AR on unless ionosphere=est-stec (rc 254)
+    from mrtklib_web_ui.services.mrtk_post_service import MrtkPostService
+
+    toml = tomllib.loads(
+        MrtkPostService().generate_conf_file(rtk_base_ppp.ppp_static_config("precise"))
+    )
+    pos = toml["positioning"]
+    assert (pos["mode"], pos["correction"]) == ("ppp-static", "igs")
+    assert pos["satellite_ephemeris"] == "precise"
+    assert pos["atmosphere"]["ionosphere"] == "dual-freq"
+    assert toml["ambiguity_resolution"]["mode"] == "off"
+    assert toml["files"]["satellite_atx"] == rtk_base_ppp.SATELLITE_ATX
+
+
+def test_broadcast_config_does_not_ask_for_igs():
+    # igs + broadcast is refused -> "failed", which is never retried
+    config = rtk_base_ppp.ppp_static_config("broadcast")
+    assert config.positioning.ephemeris_option == "broadcast"
+    assert config.positioning.correction != "igs"

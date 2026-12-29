@@ -2,6 +2,8 @@
 orchestration (fetch injected, so no network / Earthdata needed)."""
 
 import asyncio
+import gzip
+from pathlib import Path
 
 from mrtklib_web_ui.services import rtk_base_eph
 
@@ -32,7 +34,11 @@ def _fetch_factory(available):
 
     async def fetch(pt, year, doy, dest_dir):
         calls.append((pt, year, doy))
-        return (dest_dir / f"{pt}.gz") if pt in available else None
+        if pt not in available:
+            return None
+        path = dest_dir / f"{pt}.gz"
+        path.write_bytes(gzip.compress(pt.encode()))
+        return path
 
     return fetch, calls
 
@@ -41,7 +47,11 @@ def test_ensure_products_precise_when_sp3_and_clk(tmp_path):
     fetch, calls = _fetch_factory({"brdc", "sp3", "clk"})
     out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
     assert out["nav"].endswith("brdc.gz")
-    assert out["sp3"].endswith("sp3.gz") and out["clk"].endswith("clk.gz")
+    # mrtk ignores a .SP3.gz without an error, so precise is handed over plain
+    for key in ("sp3", "clk"):
+        assert not out[key].endswith(".gz")
+        assert Path(out[key]).read_bytes() == key.encode()
+    assert not list(tmp_path.glob("*.part"))
     assert ("brdc", 2026, 353) in calls
 
 
@@ -50,6 +60,17 @@ def test_ensure_products_broadcast_only_when_precise_missing(tmp_path):
     out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
     assert out["nav"].endswith("brdc.gz")
     assert out["sp3"] is None and out["clk"] is None
+
+
+def test_ensure_products_corrupt_precise_is_refetched(tmp_path):
+    async def fetch(product_type, year, doy, dest_dir):
+        p = dest_dir / f"{product_type}.gz"
+        p.write_bytes(b"not gzip")
+        return p
+
+    out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
+    assert out["sp3"] is None and out["clk"] is None  # -> pending, not failed
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["brdc.gz"]
 
 
 def test_ensure_products_half_precise_is_dropped(tmp_path):

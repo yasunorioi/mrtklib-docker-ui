@@ -7,8 +7,9 @@ broadcast nav and (when already published) the IGS precise orbit+clock for that
 day. All stations reuse one cached copy per day (idea-note: 精密暦は全局で共有キャッシュ).
 
 Source is NASA CDDIS via the existing Earthdata downloader (same creds as the
-Data Downloader tool). Products stay gzip-compressed — `mrtk post` decompresses
-its inputs itself. Precise (OPSFIN) has ~2-week latency, so a same-day run falls
+Data Downloader tool). Broadcast nav stays gzip-compressed (`mrtk post` reads it),
+but precise products are decompressed here: `mrtk post` silently ignores a
+`.SP3.gz` and then solves no epoch (checked with MRTKLIB 0.7.19 and 0.7.21). Precise (OPSFIN) has ~2-week latency, so a same-day run falls
 back to broadcast nav (meter-level); the cm solution finalizes once precise is
 published and the job is re-run — matching the design's two-stage timing.
 
@@ -16,7 +17,12 @@ Testability: the orchestration takes an injected `fetch`, so date parsing and
 the cache/fallback logic are unit-tested without the network or Earthdata.
 """
 
+import gzip
 import logging
+import os
+import shutil
+import tempfile
+import zlib
 from datetime import date
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
@@ -55,6 +61,26 @@ async def default_fetcher(product_type: str, year: int, doy: int, dest_dir: Path
     return await fetch_igs_product(product_type, year, doy, dest_dir)
 
 
+def gunzip_cached(path: Path) -> Path:
+    """Decompress `x.gz` to `x` beside it (kept as cache) and return `x`; a path
+    without .gz is returned as is. Written via a temp file, so a concurrent job
+    never reads a half-written product. Raises OSError/EOFError if corrupt."""
+    if path.suffix != ".gz":
+        return path
+    dest = path.with_suffix("")
+    if dest.is_file():
+        return dest
+    fd, tmp = tempfile.mkstemp(prefix=dest.name, suffix=".part", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out, gzip.open(path, "rb") as src:
+            shutil.copyfileobj(src, out)
+        os.replace(tmp, dest)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return dest
+
+
 async def ensure_products(
     year: int,
     doy: int,
@@ -75,7 +101,14 @@ async def ensure_products(
         sp3 = await fetch("sp3", year, doy, cache_dir)
         clk = await fetch("clk", year, doy, cache_dir)
         if sp3 and clk:
-            out["sp3"], out["clk"] = str(sp3), str(clk)
+            try:
+                out["sp3"], out["clk"] = str(gunzip_cached(sp3)), str(gunzip_cached(clk))
+            except (OSError, EOFError, zlib.error) as e:
+                # Broken download: drop it so the next retry fetches it again.
+                logger.warning("precise products unreadable (%s); will re-fetch", e)
+                sp3.unlink(missing_ok=True)
+                clk.unlink(missing_ok=True)
+                out["sp3"] = out["clk"] = None
         else:
             logger.info("precise products not available for %04d doy %03d; broadcast only", year, doy)
     return out
