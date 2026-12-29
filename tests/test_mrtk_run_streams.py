@@ -260,3 +260,42 @@ def test_unreadable_config_is_reported_as_an_error():
     assert lines[0] == "[STDERR] no options file: /tmp/x.toml. defaults used"
     assert lines[1].startswith("[ERROR] mrtk could not read the generated config")
     assert lines[2:] == ["[STDERR] other"]
+
+
+def _read_stderr(data: bytes) -> tuple[list[str], bool]:
+    lines = []
+
+    async def on_log(line):
+        lines.append(line)
+
+    async def run():
+        service = mrtk_run_service.MrtkRunService()
+        service._log_callback = on_log
+        service._process = SimpleNamespace(stderr=asyncio.StreamReader())
+        service._process.stderr.feed_data(data)
+        service._process.stderr.feed_eof()
+        await service._read_stderr()
+        return service.config_refused
+
+    refused = asyncio.run(run())
+    return lines, refused
+
+
+@pytest.mark.parametrize("notice", [
+    "error: invalid satellite_ephemeris=brdc for correction=igs, mode=ppp-kine (use precise)",
+    "error: invalid correction=none for mode=ppp-rtk (use qzs-clas)",
+    "error: correction=southpan-pvs supports float PPP only (ambiguity_resolution off)",
+])
+def test_refused_config_is_reported_as_an_error(notice):
+    """mrtk run stays alive with its server stopped, so only the log can tell (#267)."""
+    lines, refused = _read_stderr(f"{notice}\n".encode())
+    assert refused
+    assert lines[0] == f"[STDERR] {notice}"
+    assert lines[1].startswith("[ERROR] mrtk refused the configuration")
+    assert len(lines) == 2
+
+
+def test_other_errors_are_not_a_refused_config():
+    lines, refused = _read_stderr(b"Error: vt is NULL\nno navigation data: rtkrcv.nav\n")
+    assert not refused
+    assert not [line for line in lines if line.startswith("[ERROR]")]
