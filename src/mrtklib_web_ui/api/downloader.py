@@ -273,7 +273,9 @@ class IgsProductRequest(BaseModel):
 
 def igs_product_url(product_type: str, year: int, doy: int, analysis_center: str = "IGS") -> tuple[str, str]:
     """(filename, CDDIS url) for an IGS product. brdc = mixed broadcast nav;
-    sp3/clk = final precise orbit/clock (OPSFIN, ~2-week latency); erp."""
+    sp3/clk = final precise orbit/clock (OPSFIN, ~2-week latency);
+    sp3_rapid/clk_rapid = GFZ multi-GNSS rapid (~1-2 days; the analysis center is
+    fixed, as IGS's own rapid is GPS only with 5-min clocks); erp."""
     gps_week = _doy_to_gps_week(year, doy)
     products = "https://cddis.nasa.gov/archive/gnss/products"
     daily = "https://cddis.nasa.gov/archive/gnss/data/daily"
@@ -287,6 +289,12 @@ def igs_product_url(product_type: str, year: int, doy: int, analysis_center: str
         url = f"{products}/{gps_week}/{filename}"
     elif product_type == "clk":
         filename = f"{ac}0OPSFIN_{year:04d}{doy:03d}0000_01D_30S_CLK.CLK.gz"
+        url = f"{products}/{gps_week}/{filename}"
+    elif product_type == "sp3_rapid":
+        filename = f"GFZ0MGXRAP_{year:04d}{doy:03d}0000_01D_05M_ORB.SP3.gz"
+        url = f"{products}/{gps_week}/{filename}"
+    elif product_type == "clk_rapid":
+        filename = f"GFZ0MGXRAP_{year:04d}{doy:03d}0000_01D_30S_CLK.CLK.gz"
         url = f"{products}/{gps_week}/{filename}"
     elif product_type == "erp":
         filename = f"igs{year % 100:02d}P{gps_week}.erp.Z"

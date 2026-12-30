@@ -99,3 +99,24 @@ def test_igs_product_url_templates():
     fn_sp3, url_sp3 = igs_product_url("sp3", 2026, 353)
     assert fn_sp3 == "IGS0OPSFIN_20263530000_01D_15M_ORB.SP3.gz"
     assert "/gnss/products/" in url_sp3
+    # Rapid = GFZ multi-GNSS (30 s clocks, all systems the F9P tracks).
+    for product_type, tail in (("sp3_rapid", "05M_ORB.SP3.gz"), ("clk_rapid", "30S_CLK.CLK.gz")):
+        fn, url = igs_product_url(product_type, 2026, 364)
+        assert fn == f"GFZ0MGXRAP_20263640000_01D_{tail}"
+        assert url.endswith(f"gnss/products/2451/{fn}")
+
+
+def test_ensure_products_prefers_rapid(tmp_path):
+    fetch, calls = _fetch_factory({"brdc", "sp3_rapid", "clk_rapid", "sp3", "clk"})
+    out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
+    assert Path(out["sp3"]).read_bytes() == b"sp3_rapid"
+    assert Path(out["clk"]).read_bytes() == b"clk_rapid"
+    assert [c[0] for c in calls] == ["brdc", "sp3_rapid", "clk_rapid"]
+
+
+def test_ensure_products_never_mixes_rapid_and_final(tmp_path):
+    # rapid clk missing -> the whole final pair, not rapid sp3 + final clk
+    fetch, _ = _fetch_factory({"brdc", "sp3_rapid", "sp3", "clk"})
+    out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
+    assert Path(out["sp3"]).read_bytes() == b"sp3"
+    assert Path(out["clk"]).read_bytes() == b"clk"

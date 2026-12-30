@@ -9,9 +9,10 @@ day. All stations reuse one cached copy per day (idea-note: 精密暦は全局�
 Source is NASA CDDIS via the existing Earthdata downloader (same creds as the
 Data Downloader tool). Broadcast nav stays gzip-compressed (`mrtk post` reads it),
 but precise products are decompressed here: `mrtk post` silently ignores a
-`.SP3.gz` and then solves no epoch (checked with MRTKLIB 0.7.19 and 0.7.21). Precise (OPSFIN) has ~2-week latency, so a same-day run falls
-back to broadcast nav (meter-level); the cm solution finalizes once precise is
-published and the job is re-run — matching the design's two-stage timing.
+`.SP3.gz` and then solves no epoch (checked with MRTKLIB 0.7.19 and 0.7.21).
+Rapid products are out in ~1-2 days, final ones (fallback) in ~2 weeks, so a
+same-day run falls back to broadcast nav; the cm solution finalizes once precise
+is published and the job is re-run — matching the design's two-stage timing.
 
 Testability: the orchestration takes an injected `fetch`, so date parsing and
 the cache/fallback logic are unit-tested without the network or Earthdata.
@@ -32,6 +33,11 @@ from mrtklib_web_ui.paths import WORKSPACE_ROOT
 logger = logging.getLogger(__name__)
 
 EPH_CACHE_DIR = WORKSPACE_ROOT / "rtk_base" / "eph"
+
+# (sp3, clk) product types, in order of preference. Rapid first: on 3 h windows of
+# TSK2 (2026 doy 359, against its 24 h solution) the GFZ multi-GNSS rapid was as good
+# as a final product (H 1-3 cm, U within 5 cm), and it is out in days, not ~2 weeks.
+PRECISE_PRODUCTS = (("sp3_rapid", "clk_rapid"), ("sp3", "clk"))
 
 # Fetch one CDDIS product (product_type, year, doy) into dest_dir; return the
 # local path or None. Injected so the orchestration is testable offline.
@@ -98,11 +104,14 @@ async def ensure_products(
     out["nav"] = str(nav) if nav else None
 
     if want_precise:
-        sp3 = await fetch("sp3", year, doy, cache_dir)
-        clk = await fetch("clk", year, doy, cache_dir)
-        if sp3 and clk:
+        for sp3_type, clk_type in PRECISE_PRODUCTS:
+            sp3 = await fetch(sp3_type, year, doy, cache_dir)
+            clk = await fetch(clk_type, year, doy, cache_dir) if sp3 else None
+            if not (sp3 and clk):
+                continue
             try:
                 out["sp3"], out["clk"] = str(gunzip_cached(sp3)), str(gunzip_cached(clk))
+                break
             except (OSError, EOFError, zlib.error) as e:
                 # Broken download: drop it so the next retry fetches it again.
                 logger.warning("precise products unreadable (%s); will re-fetch", e)
