@@ -11,7 +11,7 @@ conversion, and data tools from a browser without compiling anything.
 - **Unified binary:** `mrtk` with subcommands (`post`, `run`, `relay`,
   `convert`, `ssr2obs`, `ssr2osr`, `bias`, `dump`, `cssr2rtcm3`,
   `l6extract`)
-- **UI version:** v0.5.2
+- **UI version:** v0.5.3
 
 ## Tech Stack
 
@@ -69,7 +69,7 @@ mrtklib-docker-ui/
 │   ├── types/         # MrtkPostConfig etc.
 │   ├── theme.ts       # Mantine theme + cssVariablesResolver
 │   └── utils/         # gnssTime, configToBackend, tomlImport, ...
-├── docs/              # Documentation site source (MkDocs Material,
+├── docs/              # Documentation site source (Zensical, reads
 │                      #   mkdocs.yml; published from main by docs.yml)
 ├── mkdocs.yml
 ├── CONTRIBUTING.md    # Dev setup, architecture, releases and images
