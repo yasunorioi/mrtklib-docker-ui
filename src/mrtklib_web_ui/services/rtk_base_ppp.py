@@ -253,6 +253,12 @@ async def default_ppp_runner(obs_path: str, nav_path: str = "") -> tuple[int, st
             corrections = [prods["sp3"], prods["clk"]]
             ephemeris = "precise"
 
+    if not nav_file and not corrections:
+        # Same-day log of an observation-only stream (ZED-F9P RTCM): not even the
+        # broadcast file is out yet, and mrtk exits 255 without any ephemeris.
+        # Report "nothing solved yet" so the job ends `pending` and is retried.
+        return 0, "", ephemeris
+
     out_pos = str(Path(obs_path).with_suffix(".pos"))
     job = MrtkPostJob(
         config=ppp_static_config(ephemeris),

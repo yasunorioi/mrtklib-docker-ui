@@ -48,18 +48,17 @@ LOG_INTERVAL_S = 30
 CONVERT_TIMEOUT_S = 300
 
 
-# ── RTCM3 MSM normalization (ZED-F9P multiple-message-bit quirk) ───────────────
+# ── RTCM3 MSM normalization (missing epoch terminator) ─────────────────────────
 #
-# The ZED-F9P emits every MSM message with the "multiple message bit" (DF393,
-# payload bit 54) set to 1 — i.e. it never signals the last message of an epoch.
-# A strict RTKLIB/mrtk converter flushes an observation epoch only on DF393=0,
-# so `mrtk convert` on the raw F9P stream yields ZERO RINEX epochs (verified in
-# the container; a Trimble MSM7 base with DF393=0 terminators converts fine).
+# MSM messages carry a "multiple message bit" (DF393, payload bit 54): 1 = more
+# messages of this epoch follow, 0 = last one. An RTKLIB/mrtk converter flushes
+# an observation epoch only on DF393=0, so a stream that loses the last MSM of
+# each epoch yields ZERO RINEX epochs. Base firmware before 2026-12-30 did that:
+# it dropped the tail of every burst, and with it the ZED-F9P's terminating 1124.
 # Clearing DF393 on each MSM frame (and fixing the CRC) makes every message a
-# self-terminating epoch, which the converter accepts. Non-MSM frames (1005,
-# 1230, ephemeris, …) and bad-CRC bytes pass through unchanged. This runs cloud
-# -side before convert, so the FW and the (real-rover-compatible) RTK broadcast
-# are untouched.
+# self-terminating epoch, which the converter accepts (one RINEX record per
+# system, same time tag). Kept for such streams and for lost messages in
+# general. Non-MSM frames and bad-CRC bytes pass through unchanged.
 
 def _crc24q(data: bytes) -> int:
     crc = 0

@@ -170,3 +170,25 @@ def test_broadcast_config_does_not_ask_for_igs():
     config = rtk_base_ppp.ppp_static_config("broadcast")
     assert config.positioning.ephemeris_option == "broadcast"
     assert config.positioning.correction != "igs"
+
+
+def test_no_ephemeris_at_all_is_pending_without_running_mrtk(recorder, monkeypatch):
+    # Same-day F9P log: the stream has no ephemeris and the day's broadcast file
+    # is not out yet. mrtk would exit 255 -> "failed", which is never retried.
+    from mrtklib_web_ui.services import mrtk_post_service, rtk_base_eph
+
+    async def no_products(*_a, **_k):
+        return {"nav": None, "sp3": None, "clk": None}
+
+    async def must_not_run(*_a, **_k):
+        raise AssertionError("mrtk must not run without ephemeris")
+
+    monkeypatch.setattr(rtk_base_eph, "obs_date", lambda _p: (2026, 364))
+    monkeypatch.setattr(rtk_base_eph, "ensure_products", no_products)
+    monkeypatch.setattr(mrtk_post_service.MrtkPostService, "run_mrtk_post", must_not_run)
+
+    coord = asyncio.run(
+        rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", rtk_base_ppp.default_ppp_runner)
+    )
+    assert coord["status"] == "pending"
+    assert (coord["obs_year"], coord["obs_doy"]) == (2026, 364)
