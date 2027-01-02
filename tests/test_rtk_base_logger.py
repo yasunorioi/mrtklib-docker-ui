@@ -8,6 +8,7 @@ chain is verifiable without the binary (mirrors test_rtk_base_ppp).
 import asyncio
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from mrtklib_web_ui.api import rtk_base
 from mrtklib_web_ui.services import rtk_base_logger, rtk_base_ppp
 
 MAC = "aabbccddeeff"
+LOG_START = datetime(2027, 1, 2, 8, 59, 26, tzinfo=timezone.utc)
 
 POS_LLH = """\
 %  GPST                  latitude(deg) longitude(deg)  height(m)   Q  ns   sdn(m)   sde(m)   sdu(m)
@@ -78,7 +80,7 @@ def test_run_logging_job_success(recorder, caster, monkeypatch, tmp_path):
         Path(out).write_bytes(b"\xd3\x00rtcm")  # non-empty log
         return 0
 
-    async def convert(rtcm, obs, nav):
+    async def convert(rtcm, obs, nav, log_start):
         seen["rtcm"] = rtcm
         Path(obs).write_text("obs")  # non-empty RINEX
         return 0
@@ -106,7 +108,7 @@ def test_run_logging_job_passes_broadcast_nav(recorder, caster, monkeypatch, tmp
         Path(out).write_bytes(b"x")
         return 0
 
-    async def convert(rtcm, obs, nav):
+    async def convert(rtcm, obs, nav, log_start):
         Path(obs).write_text("obs")
         Path(nav).write_text("nav")  # convert emitted a broadcast nav
         return 0
@@ -138,7 +140,7 @@ def test_run_logging_job_relay_no_data(recorder, caster, monkeypatch, tmp_path):
     async def relay(url, out, dur):
         return 1  # nothing logged
 
-    async def convert(rtcm, obs, nav):  # pragma: no cover
+    async def convert(rtcm, obs, nav, log_start):  # pragma: no cover
         raise AssertionError("convert should not run after a failed relay")
 
     coord = asyncio.run(rtk_base_logger.run_logging_job(MAC, 60.0, relay, convert, None))  # type: ignore[arg-type]
@@ -152,7 +154,7 @@ def test_run_logging_job_convert_empty_obs(recorder, caster, monkeypatch, tmp_pa
         Path(out).write_bytes(b"x")
         return 0
 
-    async def convert(rtcm, obs, nav):
+    async def convert(rtcm, obs, nav, log_start):
         return 0  # exits 0 but writes no obs file
 
     coord = asyncio.run(rtk_base_logger.run_logging_job(MAC, 60.0, relay, convert, None))  # type: ignore[arg-type]
@@ -262,10 +264,44 @@ def test_convert_runner_is_not_blocked_by_stderr(chatty_mrtk, tmp_path, monkeypa
     log.write_bytes(b"")
     obs = tmp_path / "a.obs"
     rc = asyncio.run(
-        rtk_base_logger.default_convert_runner(str(log), str(obs), str(tmp_path / "a.nav"))
+        rtk_base_logger.default_convert_runner(str(log), str(obs), str(tmp_path / "a.nav"), LOG_START)
     )
     assert rc == 0  # 124 = timed out
     assert obs.read_text() == "data"
+
+
+def test_convert_runner_passes_the_log_start_in_utc(tmp_path, monkeypatch):
+    """Without -tr mrtk dates the log by its modification time, the end of the log,
+    and a 24 h one converts to no observations (exit code 0)."""
+    exe = tmp_path / "mrtk"
+    exe.write_text(f'#!/bin/sh\necho "$@" > {tmp_path}/args\n')
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    log = tmp_path / "a.rtcm3"
+    log.write_bytes(b"")
+
+    asyncio.run(rtk_base_logger.default_convert_runner(
+        str(log), str(tmp_path / "a.obs"), str(tmp_path / "a.nav"), LOG_START))
+
+    assert "-tr 2027/01/02 08:59:26 " in (tmp_path / "args").read_text()
+
+
+def test_run_logging_job_hands_convert_the_start_of_the_log(recorder, caster, monkeypatch, tmp_path):
+    monkeypatch.setattr(rtk_base, "_station_dir", lambda mac: tmp_path)
+    seen = {}
+
+    async def relay(url, out, dur):
+        seen["relay"] = datetime.now(tz=timezone.utc)
+        await asyncio.sleep(0.05)
+        Path(out).write_bytes(b"x")
+        return 0
+
+    async def convert(rtcm, obs, nav, log_start):
+        seen["start"] = log_start
+        return 1
+
+    asyncio.run(rtk_base_logger.run_logging_job(MAC, 60.0, relay, convert, None))  # type: ignore[arg-type]
+    assert seen["start"] <= seen["relay"]
 
 
 def test_relay_runner_is_not_blocked_by_stderr(chatty_mrtk, tmp_path):

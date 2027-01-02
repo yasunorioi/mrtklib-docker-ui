@@ -25,14 +25,16 @@ from typing import Any, Awaitable, Callable, Optional
 
 from mrtklib_web_ui.api import rtk_base
 from mrtklib_web_ui.services import rtk_base_ppp
+from mrtklib_web_ui.services.mrtk_args import epoch_args
 
 logger = logging.getLogger(__name__)
 
 # A relay runner subscribes to `source_url`, logs to `out_path` for up to
 # `duration_s`, and returns a return code (0 = got a non-empty log).
 RelayRunner = Callable[[str, str, float], Awaitable[int]]
-# A convert runner turns the RTCM3 log into RINEX (obs_path [+ nav_path]).
-ConvertRunner = Callable[[str, str, str], Awaitable[int]]
+# A convert runner turns the RTCM3 log into RINEX (obs_path [+ nav_path]). The last
+# argument is when the log was started (UTC): RTCM3 itself does not carry the date.
+ConvertRunner = Callable[[str, str, str, datetime], Awaitable[int]]
 # A PPP runner here takes (obs_path, nav_path) so the logger can hand it the
 # broadcast nav convert just produced, and returns (rc, pos_text, ephemeris)
 # like rtk_base_ppp.PppRunner. rtk_base_ppp.default_ppp_runner matches.
@@ -194,6 +196,7 @@ async def run_logging_job(
         rtk_base.set_coord(mac, coord)
         return coord
 
+    log_start = datetime.now(tz=timezone.utc)
     try:
         rc = await relay_runner(source_url, rtcm_path, duration_s)
     except Exception as e:  # noqa: BLE001 — any runner failure becomes a status
@@ -202,7 +205,7 @@ async def run_logging_job(
         return _fail(f"mrtk relay exited {rc} (no data logged from {mountpoint}?)")
 
     try:
-        rc = await convert_runner(rtcm_path, obs_path, nav_path)
+        rc = await convert_runner(rtcm_path, obs_path, nav_path, log_start)
     except Exception as e:  # noqa: BLE001
         return _fail(f"convert error: {e}")
     if rc != 0:
@@ -257,7 +260,9 @@ async def default_relay_runner(source_url: str, out_path: str, duration_s: float
     return 0 if has_data else 1
 
 
-async def default_convert_runner(rtcm_path: str, obs_path: str, nav_path: str) -> int:
+async def default_convert_runner(
+    rtcm_path: str, obs_path: str, nav_path: str, log_start: datetime
+) -> int:
     """Real convert: RTCM3 log → RINEX obs (+ broadcast nav), 30 s decimation.
 
     Container-only. Precise ephemeris for PPP is wired separately (see
@@ -265,6 +270,10 @@ async def default_convert_runner(rtcm_path: str, obs_path: str, nav_path: str) -
 
     The captured stream is first MSM-normalized (see normalize_rtcm_mmb) so the
     converter actually flushes epochs; without it the F9P stream yields 0 obs.
+
+    Without -tr, mrtk takes the date from the file's modification time, which is
+    the END of the log: one of more than ~12 h then converts to no observations
+    at all, still with exit code 0 (MRTKLIB 0.7.21).
     """
     conv_in = rtcm_path
     try:
@@ -278,6 +287,7 @@ async def default_convert_runner(rtcm_path: str, obs_path: str, nav_path: str) -
     cmd = [
         "mrtk", "convert", "-r", "rtcm3",
         "-ti", str(LOG_INTERVAL_S),
+        *epoch_args("-tr", f"{log_start.astimezone(timezone.utc):%Y/%m/%d %H:%M:%S}"),
         "-o", obs_path, "-n", nav_path,
         conv_in,
     ]
