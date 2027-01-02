@@ -59,7 +59,9 @@ def _transformer(par_path: str):
     tf = _tf_cache.get(key)
     if tf is None:
         import jgdtrans  # lazy: keep llh/ecef usable without the dependency present
-        with open(par_path) as fp:
+        # GSI の par はヘッダーが Shift_JIS（値の行は ASCII だけ）。ヘッダーは使わない
+        # ので、読めない文字があっても止めない。
+        with open(par_path, encoding="cp932", errors="replace") as fp:
             tf = jgdtrans.load(fp, format="SemiDynaEXE")
         _tf_cache.clear()
         _tf_cache[key] = tf

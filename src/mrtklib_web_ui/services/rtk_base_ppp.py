@@ -176,7 +176,19 @@ async def run_ppp_job(
 
     frame = frame_itrf
     if semidyna_par:  # 今期(ITRF) → 元期(測地成果)。par 未設置ならスキップ=ITRFのまま。
-        lat, lon, hgt = semidyna.to_genki(lat, lon, hgt, semidyna_par)
+        try:
+            lat, lon, hgt = semidyna.to_genki(lat, lon, hgt, semidyna_par)
+        except Exception as e:  # noqa: BLE001 — unreadable par, or outside its area
+            # Not the ITRF value instead: the device would load a wrong-frame coordinate.
+            coord = {
+                "status": "failed",
+                # Type only: str() of jgdtrans' out-of-area error raises itself
+                "error": f"semi-dynamic correction failed ({type(e).__name__}): "
+                         f"{Path(semidyna_par).name} is unreadable or does not cover the position",
+                "computed_at": _now(),
+            }
+            rtk_base.set_coord(mac, coord)
+            return coord
         frame = "測地成果2011/2024 (水平; 元期)"
 
     x, y, z = semidyna.llh_to_ecef(lat, lon, hgt)

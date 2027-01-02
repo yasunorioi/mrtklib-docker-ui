@@ -192,3 +192,40 @@ def test_no_ephemeris_at_all_is_pending_without_running_mrtk(recorder, monkeypat
     )
     assert coord["status"] == "pending"
     assert (coord["obs_year"], coord["obs_doy"]) == (2026, 364)
+
+
+def _write_par(path, encoding):
+    """A SemiDyna par of one 5 km cell, with a Japanese header as in GSI's files."""
+    lines = ["for SemiDynaEXE    Ver.1.0.0", "", "地殻変動補正パラメータ"] + [""] * 12
+    lines.append("MeshCode dB(sec)  dL(sec) dH(m)")
+    lines += [f"{code}  -0.01800   0.03600   0.01000" for code in (36230600, 36230605, 36230650, 36230655)]
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode(encoding))
+    return str(path)
+
+
+@pytest.mark.parametrize("encoding", ["cp932", "utf-8"])
+def test_to_genki_reads_par_with_japanese_header(tmp_path, encoding):
+    par = _write_par(tmp_path / "SemiDyna2026.par", encoding)
+    lat, lon, h = semidyna.to_genki(24.01, 123.77, 50.0, par)
+    assert lat == pytest.approx(24.01 + 0.018 / 3600, abs=1e-9)
+    assert lon == pytest.approx(123.77 - 0.036 / 3600, abs=1e-9)
+    assert h == pytest.approx(49.99, abs=1e-6)
+
+
+@pytest.mark.parametrize("valid_par", [True, False])
+def test_failed_correction_ends_as_failed(tmp_path, recorder, valid_par):
+    # POS_LLH is outside the area of the valid par. Neither case may stay
+    # "processing", nor publish the uncorrected ITRF coordinate.
+    path = tmp_path / "SemiDyna2026.par"
+    if valid_par:
+        _write_par(path, "cp932")
+    else:
+        path.write_text("not a par file\n")
+
+    async def runner(obs):
+        return 0, POS_LLH, "precise"
+
+    coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/x.obs", runner, semidyna_par=str(path)))
+    assert coord["status"] == "failed"
+    assert "semi-dynamic correction failed" in coord["error"]
+    assert "llh" not in coord and "ecef" not in coord
