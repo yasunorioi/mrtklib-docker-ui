@@ -121,9 +121,9 @@ def _pending_coord(obs_path: str) -> dict[str, Any]:
         "obs_path": obs_path,
         "computed_at": _now(),
     }
-    ymd = rtk_base_eph.obs_date(obs_path)
-    if ymd:
-        coord["obs_year"], coord["obs_doy"] = ymd
+    days = rtk_base_eph.obs_days(obs_path)
+    if days:  # the last one: its products are published last
+        coord["obs_year"], coord["obs_doy"] = days[-1]
     return coord
 
 
@@ -250,7 +250,7 @@ async def default_ppp_runner(obs_path: str, nav_path: str = "") -> tuple[int, st
     Container-only: needs the `mrtk` binary + inputs; not run on the dev host.
 
     The base's RTCM carries observations only, so ephemeris is fetched for the
-    obs date (rtk_base_eph): precise orbit+clock (IGS, cm-level) when already
+    obs days (rtk_base_eph): precise orbit+clock (cm-level) when already
     published, else broadcast nav (meter-level, finalize later). Needs Earthdata
     creds for the fetch; without them PPP has no ephemeris and will not solve.
     """
@@ -263,13 +263,15 @@ async def default_ppp_runner(obs_path: str, nav_path: str = "") -> tuple[int, st
     nav_file = nav_path
     corrections: list[str] = []
     ephemeris = "broadcast"
-    ymd = rtk_base_eph.obs_date(obs_path)
-    if ymd:
-        prods = await rtk_base_eph.ensure_products(ymd[0], ymd[1], rtk_base_eph.default_fetcher)
+    days = rtk_base_eph.obs_days(obs_path)
+    if days:
+        prods = await rtk_base_eph.ensure_products(days, rtk_base_eph.default_fetcher)
         if prods["nav"]:
-            nav_file = prods["nav"]
-        if prods["sp3"] and prods["clk"]:
-            corrections = [prods["sp3"], prods["clk"]]
+            # mrtk finds out the type of each input itself, so the nav files of
+            # further days can go with the corrections
+            nav_file, *corrections = prods["nav"]
+        if prods["sp3"]:
+            corrections += prods["sp3"] + prods["clk"]
             ephemeris = "precise"
 
     if not nav_file and not corrections:

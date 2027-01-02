@@ -179,12 +179,12 @@ def test_no_ephemeris_at_all_is_pending_without_running_mrtk(recorder, monkeypat
     from mrtklib_web_ui.services import mrtk_post_service, rtk_base_eph
 
     async def no_products(*_a, **_k):
-        return {"nav": None, "sp3": None, "clk": None}
+        return {"nav": [], "sp3": [], "clk": []}
 
     async def must_not_run(*_a, **_k):
         raise AssertionError("mrtk must not run without ephemeris")
 
-    monkeypatch.setattr(rtk_base_eph, "obs_date", lambda _p: (2026, 364))
+    monkeypatch.setattr(rtk_base_eph, "obs_days", lambda _p: [(2026, 363), (2026, 364)])
     monkeypatch.setattr(rtk_base_eph, "ensure_products", no_products)
     monkeypatch.setattr(mrtk_post_service.MrtkPostService, "run_mrtk_post", must_not_run)
 
@@ -246,3 +246,27 @@ def test_pending_reason_tells_missing_credentials(recorder, monkeypatch, cred, e
     assert coord["status"] == "pending"
     assert coord["obs_path"] == "/workspace/x.obs"  # kept for the retry
     assert expected in coord["reason"]
+
+
+def test_runner_hands_over_the_products_of_every_day(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from mrtklib_web_ui.services import mrtk_post_service, rtk_base_eph
+
+    async def products(days, _fetch):
+        assert days == [(2026, 365), (2027, 1)]
+        return {"nav": ["n1", "n2"], "sp3": ["o1", "o2"], "clk": ["c1", "c2"]}
+
+    jobs = []
+
+    async def run(_self, job):
+        jobs.append(job)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(rtk_base_eph, "obs_days", lambda _p: [(2026, 365), (2027, 1)])
+    monkeypatch.setattr(rtk_base_eph, "ensure_products", products)
+    monkeypatch.setattr(mrtk_post_service.MrtkPostService, "run_mrtk_post", run)
+    _, _, ephemeris = asyncio.run(rtk_base_ppp.default_ppp_runner(str(tmp_path / "x.obs")))
+    assert ephemeris == "precise"
+    assert jobs[0].input_files.nav_file == "n1"
+    assert jobs[0].input_files.correction_files == ["n2", "o1", "o2", "c1", "c2"]
