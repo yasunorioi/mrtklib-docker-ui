@@ -92,7 +92,8 @@ def test_run_ppp_job_runner_raises(recorder):
     assert coord["status"] == "failed" and "boom" in coord["error"]
 
 
-def test_run_ppp_job_broadcast_unsolved_is_pending(recorder):
+def test_run_ppp_job_broadcast_unsolved_is_pending(recorder, monkeypatch):
+    monkeypatch.setattr(rtk_base_ppp, "get_credential", lambda svc: ("u", "p"))
     # Broadcast-only PPP gives Q=0 (precise clocks not published yet): the job is
     # pending, not failed, and records the obs path so the retry can re-run it.
     async def runner(_obs):
@@ -229,3 +230,19 @@ def test_failed_correction_ends_as_failed(tmp_path, recorder, valid_par):
     assert coord["status"] == "failed"
     assert "semi-dynamic correction failed" in coord["error"]
     assert "llh" not in coord and "ecef" not in coord
+
+
+@pytest.mark.parametrize("cred, expected", [
+    (("u", "p"), "not published yet"),
+    (None, "no NASA Earthdata credentials"),
+])
+def test_pending_reason_tells_missing_credentials(recorder, monkeypatch, cred, expected):
+    monkeypatch.setattr(rtk_base_ppp, "get_credential", lambda svc: cred)
+
+    async def runner(obs):
+        return 0, "", "broadcast"
+
+    coord = asyncio.run(rtk_base_ppp.run_ppp_job(MAC, "/workspace/x.obs", runner))
+    assert coord["status"] == "pending"
+    assert coord["obs_path"] == "/workspace/x.obs"  # kept for the retry
+    assert expected in coord["reason"]

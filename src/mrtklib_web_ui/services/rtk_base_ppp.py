@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from mrtklib_web_ui.api import rtk_base
 from mrtklib_web_ui.services import rtk_base_eph, semidyna
+from mrtklib_web_ui.services.credentials import get_credential
 
 if TYPE_CHECKING:
     from mrtklib_web_ui.services.mrtk_post_service import MrtkPostConfig
@@ -103,14 +104,20 @@ def parse_pos(text: str) -> Optional[dict[str, Any]]:
 
 
 def _pending_coord(obs_path: str) -> dict[str, Any]:
-    """A run that could not solve only because precise ephemeris is not yet
-    published (broadcast-only PPP gives Q=0). Records what the retry needs
+    """A run that could not solve only because there is no precise ephemeris:
+    not yet published (broadcast-only PPP gives Q=0), or no Earthdata credentials
+    to fetch it with, which the operator has to set. Records what the retry needs
     (`obs_path`, read back by rtk_base.pending_stations) so POST /retry-pending
     re-runs it once the IGS product lands; the obs date is kept for the operator
     view ("waiting on precise eph for 2026/doy353")."""
+    if get_credential("earthdata"):
+        reason = "precise ephemeris not published yet; will finalize to cm when it is"
+    else:
+        reason = ("no NASA Earthdata credentials, so no ephemeris can be fetched; "
+                  "set EARTHDATA_USER / EARTHDATA_PASSWORD or save them in the UI, then retry")
     coord: dict[str, Any] = {
         "status": "pending",
-        "reason": "precise ephemeris not published yet; will finalize to cm when it is",
+        "reason": reason,
         "obs_path": obs_path,
         "computed_at": _now(),
     }
