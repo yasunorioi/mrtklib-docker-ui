@@ -17,6 +17,7 @@ dependencies = [
     # ITRF(今期)→測地成果(元期) セミ・ダイナミック補正。GSI の SemiDynaEXE .par を
     # 読んで forward/backward（検証付き）。純Python・依存小。par は非同梱（下記 semidyna.py 参照）。
     "jgdtrans>=0.3.0",
+    "asyncssh>=2.18",
 ]
 
 [dependency-groups]

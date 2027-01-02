@@ -60,7 +60,8 @@ mrtklib-docker-ui/
 │   ├── App.tsx        # Shell, header mode switch, PP panel
 │   ├── components/
 │   │   ├── common/    # OptionLabel, MaskedPathInput
-│   │   ├── tools/     # Time Converter, Data Downloader, AI Settings
+│   │   ├── tools/     # Time Converter, AI Settings; downloader/ (sources,
+│   │   │              #   results, credentials)
 │   │   ├── viewer/    # PP Result Viewer (Chart, 2D plot, Map)
 │   │   ├── obsViewer/ # Observation QC charts
 │   │   └── ...        # Feature components (flat)
@@ -85,8 +86,8 @@ The header has a mode switch for the two primary modes,
 **Real-time | Post-processing**, and separate header buttons for
 **Streams** (Multi-Stream, CLAS to RTCM3; per stream Messages / Receiver /
 Console / Log) | **Monitor** |
-**Tools** (Conversion: RINEX Converter, Hatanaka; Time Converter, Data
-Downloader, AI Settings). One-shot file tools (ssr2obs, dump, l6extract, ...)
+**Tools** (Conversion: RINEX Converter, Hatanaka; Time Converter; Download:
+CORS Stations, IGS Products, QZSS L6, Credentials; AI Settings). One-shot file tools (ssr2obs, dump, l6extract, ...)
 belong in Tools too.
 
 Real-time and Post-processing use `ConsoleFrame`: a collapsible
@@ -94,7 +95,10 @@ Config column (left) and a Workspace column (right: Chart / Solution /
 Console / Trace sub-tabs). The config panels use a section rail + form
 layout like VS Code Settings. Tools uses `ToolsSidebar` + panel; the
 Conversion panel stays mounted while another tool is open, so a running
-conversion keeps its log.
+conversion keeps its log. The Downloader panel stays mounted too: its forms
+keep what was entered. Its requests only start a job
+(`services/download_jobs.py`); progress is state, not a log, so it is polled
+from `GET /api/downloader/status` instead of a WebSocket.
 
 ### Form layout convention
 All config panels use **label-left / input-right** through the shared
@@ -138,7 +142,7 @@ PP and RT presets are namespaced independently.
 
 ### Credential priority (Data Downloader)
 1. `~/.netrc` mount — `/home/mrtk/.netrc` in the container (highest)
-2. `EARTHDATA_USER` / `GSI_USER` env vars
+2. `EARTHDATA_USER` / `GSI_FTP_USER` env vars (`GSI_USER` still works)
 3. `/workspace/.credentials.toml` stored via UI
 
 ### Access token
@@ -224,7 +228,8 @@ scripts/docker_smoke_test.sh IMAGE   # what CI runs on the built image
 
 3. **WebSocket pattern:** All streaming follows the existing
    post/run WebSocket implementation. New features (convert, tools)
-   must replicate this pattern exactly.
+   must replicate this pattern exactly. Exception: the Downloader polls
+   its progress (see Navigation).
 
 4. **`minWidth: 0` in flex containers.** Always add this to flex
    children that should not overflow. Omitting it is the #1 cause

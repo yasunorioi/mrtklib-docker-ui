@@ -6,10 +6,11 @@ Tools holds one-shot jobs, in a sidebar:
 |---|---|
 | Conversion | [RINEX Converter](#rinex-converter), [Hatanaka (CRX)](#hatanaka-crx) |
 | Utilities | [Time Converter](#time-converter) |
-| Data | [Downloader](#downloader) |
+| Download | [CORS Stations, IGS Products, QZSS L6](#download), [Credentials](#credentials) |
 | AI | [AI Settings](#ai-settings) |
 
-A conversion keeps running, with its log, while another tool is open.
+A conversion keeps running, with its log, while another tool is open. The
+download forms keep what you entered.
 
 ## RINEX Converter
 
@@ -33,15 +34,88 @@ Compresses RINEX to CRX, or decompresses CRX to RINEX, with optional gzip
 Converts both ways between calendar date / UTC, GPS week and time of week, and
 day of year / session.
 
-## Downloader
+## Download
 
-Downloads data into `/workspace/downloads/`:
+Downloads data into `/workspace/downloads/`. Choose a source in the sidebar and
+set it up on the left. The right side shows the progress of a running download,
+with **Cancel**, and lists the files with their size, their status and, if one
+failed, the reason. **Open folder** shows the destination.
 
-- QZSS L6D (CLAS) and L6E (MADOCA) files.
-- The latest IGS antenna file (`igs20.atx`).
-- IGS products (needs a NASA Earthdata account) and GSI CORS data (needs a GSI
-  account). See [Credentials](../getting-started/credentials.md). These two
-  have not been tested yet.
+The range goes from the start day to the end day, both included. Days are UTC,
+entered as a date or as year and day of year (DoY). QZSS L6 has a file for each
+hour, so its start and end also have a session, `a` (00 h) to `x` (23 h); choose
+`a` to `x` for a whole day. One download takes up to 1000 files (100 for Centipede-RTK). Files that are
+already in the destination are skipped, except `igs20.atx`, which **Update
+igs20.atx** always fetches again.
+
+A download runs on the server: it goes on when you open another screen or close
+the browser. Cancelling it keeps the files that are complete. The list holds the
+latest 300 files and is empty again after a restart of the server.
+
+- **CORS Stations:** daily 30 s observations of reference stations. See
+  [CORS Stations](#cors-stations).
+- **IGS Products:** products from NASA CDDIS (needs a NASA Earthdata account),
+  and the IGS antenna file `igs20.atx` (no account).
+- **QZSS L6:** CLAS (L6D), and MADOCA orbit / clock (L6E, PRN 204 to 207 and
+  209 to 211) and ionosphere (L6D, PRN 200 and 201).
+
+Products from CDDIS have not been tested yet.
+
+### CORS Stations
+
+Choose a network first. What you enter is kept for each network.
+
+| Network | Stations | From | Account |
+|---|---|---|---|
+| [Centipede-RTK](https://www.centipede-rtk.org/) | about 1600, mostly in France | 2022 | none |
+| [GEONET](https://terras.gsi.go.jp/) | about 1300 in Japan | 1994 | GSI SFTP |
+| [IGS](https://igs.org/), from the BKG archive | about 780 worldwide, former ones included | 1992, with gaps in the first years | none |
+
+Check the terms of the network before you publish or pass on its data.
+
+!!! note "GEONET"
+    GSI's [terms](https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html) (in
+    Japanese) ask you to name GSI as the source, and to say so if you processed
+    the data. They also name laws that apply to some contents.
+
+!!! note "Centipede-RTK"
+    Read its [terms and conditions](https://www.centipede-rtk.org/terms-conditions)
+    before you download. Name Centipede-RTK as the source in anything you
+    publish; its [RINEX files](https://docs.centipede-rtk.org/rinex.html) are
+    under CC BY 4.0. Offensive military and other harmful uses are forbidden, and
+    so is resale or redistribution that competes with Centipede-RTK.
+
+    To spare its server, one download takes up to 100 files, and the archive is
+    asked for one file every 9 seconds.
+
+**Stations.** Search by ID or name and choose one or more. The lists are the
+networks' own. An ID can also be typed in full, for a station that is not in the
+list or if the list cannot be read. A station without data on a day is shown as
+not in the archive.
+
+An ID has 9 characters, such as `ABMF00GLP`. For GEONET it is the last four
+characters of the station number, as in the file names: station 950200 is `0200`.
+GEONET stations are also found by their number, and by name and prefecture in
+Japanese.
+
+**Observations** stay as they are published, Hatanaka-compressed (`.crx.gz`, or
+`.yyd.gz` / `.yyd.Z` for RINEX 2). Post-processing reads them as is. GSI makes
+the files of a day at about 19:20 UTC of the next day.
+
+**Navigation data** adds the broadcast ephemerides:
+
+- **Centipede-RTK and IGS:** one file a day for all stations, from the BKG
+  archive. It covers all systems, or GPS only on older days that have no RINEX 3
+  file. Some days in the 1990s have none.
+- **GEONET:** of each station, unpacked to one file for each system (`.yyn` GPS,
+  `.yyg` GLONASS, `.yyq` QZSS, `.yyl` Galileo). With several stations, this
+  repeats much of the same data.
+
+### Credentials
+
+Shows which accounts are set, and saves, replaces or deletes them. Accounts set
+in `.netrc` or in environment variables take priority and cannot be changed
+here. See [Credentials](../getting-started/credentials.md).
 
 ## AI Settings
 

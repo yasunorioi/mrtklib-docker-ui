@@ -24,7 +24,7 @@ import os
 import shutil
 import tempfile
 import zlib
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
@@ -61,10 +61,39 @@ def obs_date(obs_path: str) -> Optional[tuple[int, int]]:
     return None
 
 
+# GFZ multi-GNSS rapid (~1-2 days). The Data Downloader does not offer it (final
+# products only), and IGS's own rapid is GPS only with 5-min clocks.
+RAPID_NAMES = {
+    "sp3_rapid": "GFZ0MGXRAP_{day:%Y%j}0000_01D_05M_ORB.SP3.gz",
+    "clk_rapid": "GFZ0MGXRAP_{day:%Y%j}0000_01D_30S_CLK.CLK.gz",
+}
+
+
+def igs_product_url(product_type: str, year: int, doy: int) -> tuple[str, str]:
+    """(filename, CDDIS url) of a product: brdc, sp3, clk (IGS final) as in the
+    Data Downloader, plus sp3_rapid / clk_rapid."""
+    from mrtklib_web_ui.api import downloader  # lazy: avoid import cycle
+    day = date(year, 1, 1) + timedelta(days=doy - 1)
+    if product_type in RAPID_NAMES:
+        gps_week = (day - downloader.GPS_EPOCH).days // 7
+        path = f"products/{gps_week}/{RAPID_NAMES[product_type].format(day=day)}"
+    else:
+        path = downloader._igs_product_path(product_type, "IGS", day)
+    return path.rsplit("/", 1)[1], f"{downloader.CDDIS_ARCHIVE}/{path}"
+
+
 async def default_fetcher(product_type: str, year: int, doy: int, dest_dir: Path) -> Optional[Path]:
-    """Real fetcher: IGS product from CDDIS via the Earthdata downloader."""
-    from mrtklib_web_ui.api.downloader import fetch_igs_product  # lazy: avoid import cycle
-    return await fetch_igs_product(product_type, year, doy, dest_dir)
+    """Real fetcher: a product from CDDIS via the Earthdata downloader. Returns the
+    local path (also if already cached), or None without credentials or on failure."""
+    from mrtklib_web_ui.api import downloader  # lazy: avoid import cycle
+    cred = downloader.get_credential("earthdata")
+    if not cred:
+        return None
+    filename, url = igs_product_url(product_type, year, doy)
+    dest = Path(dest_dir) / filename
+    # 404 = not published yet, which is normal here: not a failed download
+    entry = await downloader._download_file(url, dest, auth=cred, missing_codes=(404,))
+    return dest if entry["status"] in ("completed", "skipped") else None
 
 
 def gunzip_cached(path: Path) -> Path:

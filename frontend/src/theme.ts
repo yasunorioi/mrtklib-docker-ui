@@ -53,8 +53,10 @@ export const theme = createTheme({
     Code: { styles: { root: { fontFamily: "'IBM Plex Mono', monospace" } } },
     // Every field is 30px (DESIGN.md "Inputs / Fields").
     Autocomplete: { defaultProps: { size: 'xs' } },
+    DateInput: { defaultProps: { size: 'xs' } },
     DateTimePicker: { defaultProps: { size: 'xs' } },
     MultiSelect: { defaultProps: { size: 'xs' } },
+    TagsInput: { defaultProps: { size: 'xs' } },
     NumberInput: { defaultProps: { size: 'xs' } },
     PasswordInput: { defaultProps: { size: 'xs' } },
     Select: { defaultProps: { size: 'xs' } },

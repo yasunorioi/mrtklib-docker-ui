@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- Tools → Credentials: a page for the download accounts. Saved ones can be
+  replaced or deleted, and those set in `.netrc` or environment variables are
+  shown as in use (#298).
+- Tools → Download → CORS Stations: Centipede-RTK and IGS, next to GEONET. They
+  need no account. In all three, stations are found by ID or name in the
+  network's own list, several at once, and navigation data is optional (#299).
+- Tools → Download (#298):
+  - A range from a start day to an end day, each given as a date or as day of
+    year, and for QZSS L6 with its session. The number of files is shown before
+    the start.
+  - Progress and Cancel for a running download, which now runs on the server and
+    goes on without the page.
+  - Open folder shows the downloaded files.
+
+### Changed
+- Tools → Download: each source (CORS Stations, IGS Products, QZSS L6) is now an
+  item of the sidebar, with its form on the left and the results on the right.
+  Files appear there one by one while a download runs, and the forms keep what
+  was entered while another tool is open (#298).
+- GEONET files are saved in `/workspace/downloads/cors/geonet` unless another
+  directory is entered (was `/workspace/downloads/gsi`). Files already
+  downloaded stay where they are (#299).
+
+### Fixed
+- Data Downloader:
+  - GEONET (CORS Stations) could not be downloaded: it used plain FTP and a path
+    that does not exist. It now uses GSI's SFTP server, with a fixed host key,
+    and gets the daily 30 s observations and the navigation data from 1994 on.
+    It needs GSI's SFTP account, set as `GSI_FTP_USER` / `GSI_FTP_PASSWORD`
+    (`GSI_USER` / `GSI_PASSWORD` still work) (#296).
+  - "Update igs20.atx" did nothing if the file was already there. It now replaces
+    it, once the new one is complete (#298).
+  - A failed download was reported as complete in green. The notification now
+    follows the result of each file and gives the reason, which the history shows
+    too (#294).
+  - MADOCA files always failed: the archive names them with an upper-case session
+    and a numeric PRN (`2026350A.204.l6`). The PRN list now has the satellites in
+    the archive, L6E and L6D (#295).
+  - The IGS product `erp` was requested under its old short name. It is now the
+    weekly `IGS0OPSFIN_..._07D_01D_ERP.ERP.gz` from GPS week 2238 on (#297).
+  - The IGS product `brdc` always failed with a 404. It is now fetched from
+    `data/daily/` on CDDIS (#292).
+
 ## [0.5.3] - 2026-12-30
 
 Corrected receiver presets for Septentrio. Apply them to your receiver again, see

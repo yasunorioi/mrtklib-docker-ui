@@ -1,7 +1,6 @@
-"""Downloads stream to a .part file, reject HTML pages, and GSI FTP runs off the loop (#74)."""
+"""Downloads stream to a .part file, and HTML pages are rejected (#74)."""
 
 import asyncio
-import threading
 
 import httpx
 import pytest
@@ -93,65 +92,20 @@ def test_http_error_leaves_nothing(serve, tmp_path):
     serve(lambda req: httpx.Response(404, content=b"not found"))
     dest = tmp_path / "c.gz"
     entry = _get("https://example.test/c.gz", dest)
-    assert entry["status"] == "failed"
+    assert entry["status"] == "failed" and entry["error"] == "HTTP 404 Not Found"
     assert list(tmp_path.iterdir()) == []
 
 
-class FakeFTP:
-    files = {"0001a.26o": b"obs-a", "0001b.26o": b"obs-bb", "../evil": b"x"}
-    fail_on: str | None = None
-    threads: list[str] = []
+def test_file_missing_in_the_archive_is_unavailable(serve, tmp_path):
+    codes = iter([403, 500])
+    serve(lambda req: httpx.Response(next(codes)))
 
-    def __init__(self, host, timeout=None):
-        assert timeout
-        FakeFTP.threads.append(threading.current_thread().name)
+    def get():
+        return asyncio.run(downloader._download_file("https://example.test/d.l6", tmp_path / "d.l6", missing_codes=(403, 404)))
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def login(self, user, pw):
-        pass
-
-    def cwd(self, path):
-        self.path = path
-
-    def nlst(self):
-        return list(self.files)
-
-    def retrbinary(self, cmd, cb):
-        name = cmd.split(" ", 1)[1]
-        cb(self.files[name][:2])
-        if name == self.fail_on:
-            raise OSError("connection reset")
-        cb(self.files[name][2:])
-
-
-def test_gsi_runs_in_thread_and_counts_only_its_files(monkeypatch, tmp_path):
-    monkeypatch.setattr(downloader.ftplib, "FTP", FakeFTP)
-    monkeypatch.setattr(downloader, "get_credential", lambda svc: ("u", "p"))
-    (tmp_path / "unrelated.bin").write_bytes(b"z" * 1000)
-    (tmp_path / "0001b.26o").write_bytes(b"obs-bb")  # already present: skipped, still counted
-    FakeFTP.threads = []
-    body = downloader.GsiCorsRequest(station="0001", year=2026, doy=284, dest_dir=str(tmp_path))
-    monkeypatch.setattr(downloader, "_dest_dir", lambda v: tmp_path)
-
-    entry = asyncio.run(downloader.download_gsi_cors(body))
-
-    assert entry["status"] == "completed"
-    assert entry["size_bytes"] == len(b"obs-a") + len(b"obs-bb")
-    assert (tmp_path / "0001a.26o").read_bytes() == b"obs-a"
-    assert FakeFTP.threads and FakeFTP.threads[0] != threading.main_thread().name
-    assert not (tmp_path.parent / "evil").exists()
-
-
-def test_gsi_failed_transfer_leaves_no_partial(monkeypatch, tmp_path):
-    monkeypatch.setattr(downloader.ftplib, "FTP", FakeFTP)
-    monkeypatch.setattr(FakeFTP, "fail_on", "0001a.26o")
-    with pytest.raises(OSError):
-        downloader._gsi_fetch_station_day(("u", "p"), 2026, 284, "0001", tmp_path)
+    missing = get()
+    assert missing["status"] == "unavailable" and "HTTP 403" in missing["error"]
+    assert get()["status"] == "failed"  # a server error is still a failure
     assert list(tmp_path.iterdir()) == []
 
 

@@ -90,7 +90,7 @@ def test_ensure_products_skips_precise_when_not_wanted(tmp_path):
 
 
 def test_igs_product_url_templates():
-    from mrtklib_web_ui.api.downloader import igs_product_url
+    from mrtklib_web_ui.services.rtk_base_eph import igs_product_url
     # Broadcast nav lives under data/daily/YYYY/DDD/YYp/ (NOT products/<week>/).
     fn, url = igs_product_url("brdc", 2026, 353)
     assert fn == "BRDC00IGS_R_20263530000_01D_MN.rnx.gz"
@@ -120,3 +120,32 @@ def test_ensure_products_never_mixes_rapid_and_final(tmp_path):
     out = asyncio.run(rtk_base_eph.ensure_products(2026, 353, fetch, cache_dir=tmp_path))
     assert Path(out["sp3"]).read_bytes() == b"sp3"
     assert Path(out["clk"]).read_bytes() == b"clk"
+
+
+def test_default_fetcher_maps_download_status(tmp_path, monkeypatch):
+    from mrtklib_web_ui.api import downloader
+    calls = []
+    status = "completed"
+
+    async def fake_download(url, dest, **kwargs):
+        calls.append((url, dest, kwargs))
+        return {"status": status}
+
+    monkeypatch.setattr(downloader, "_download_file", fake_download)
+    monkeypatch.setattr(downloader, "get_credential", lambda svc: ("u", "p"))
+
+    def fetch():
+        return asyncio.run(rtk_base_eph.default_fetcher("sp3_rapid", 2026, 364, tmp_path))
+
+    expected = tmp_path / "GFZ0MGXRAP_20263640000_01D_05M_ORB.SP3.gz"
+    assert fetch() == expected
+    assert calls[0][1] == expected
+    # Not published yet (404) is reported as unavailable, not as a failed download
+    assert calls[0][2] == {"auth": ("u", "p"), "missing_codes": (404,)}
+    status = "skipped"
+    assert fetch() == expected
+    status = "unavailable"
+    assert fetch() is None
+    monkeypatch.setattr(downloader, "get_credential", lambda svc: None)
+    assert fetch() is None
+    assert len(calls) == 3
